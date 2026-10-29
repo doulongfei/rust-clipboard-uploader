@@ -1,5 +1,6 @@
 ## macOS 安装与自启动
 
+- 修复上传成功通知导致 macOS 主事件循环重入并退出的问题。
 - 新增 Apple Silicon（arm64）和 Intel（x86_64）的 DMG 安装包，要求 macOS 13 或更新版本。
 - 打开 DMG，将 RustClipboardUploader.app 拖到“应用程序”，然后从“应用程序”打开。
 - 设置 → 配置 → “登录时自动启动”：通过系统登录项启用，登录后常驻菜单栏。

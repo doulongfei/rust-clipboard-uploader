@@ -545,12 +545,47 @@ fn copy_text_to_clipboard(text: &str) -> bool {
 }
 
 // ── 系统通知 ─────────────────────────────────────────────
+#[cfg(target_os = "macos")]
+static NOTIFICATION_AUTH_REQUESTED: AtomicBool = AtomicBool::new(false);
+
 fn send_notification(title: &str, body: &str) {
-    let _ = notify_rust::Notification::new()
-        .summary(title)
-        .body(body)
-        .timeout(notify_rust::Timeout::Milliseconds(4000))
-        .show();
+    #[cfg(target_os = "macos")]
+    {
+        let title = title.to_owned();
+        let body = body.to_owned();
+        let spawn_result = std::thread::Builder::new()
+            .name("success-notification".to_owned())
+            .spawn(move || {
+                if !NOTIFICATION_AUTH_REQUESTED.swap(true, Ordering::AcqRel) {
+                    if let Err(error) = futures_lite::future::block_on(notify_rust::request_auth())
+                    {
+                        eprintln!("请求 macOS 系统通知权限失败：{error}");
+                    }
+                }
+
+                let mut notification = notify_rust::Notification::new();
+                notification
+                    .summary(&title)
+                    .body(&body)
+                    .timeout(notify_rust::Timeout::Milliseconds(4000));
+
+                if let Err(error) = futures_lite::future::block_on(notification.show_async()) {
+                    eprintln!("发送 macOS 系统通知失败：{error}");
+                }
+            });
+        if let Err(error) = spawn_result {
+            eprintln!("启动 macOS 通知线程失败：{error}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = notify_rust::Notification::new()
+            .summary(title)
+            .body(body)
+            .timeout(notify_rust::Timeout::Milliseconds(4000))
+            .show();
+    }
 }
 
 // ── 字体加载 ─────────────────────────────────────────────
