@@ -1,0 +1,39 @@
+name: imgBed macOS preflight
+on:
+  push:
+    branches: [verify/imgbed-v1.7.0]
+permissions:
+  contents: read
+concurrency:
+  group: imgb-preflight
+  cancel-in-progress: true
+jobs:
+  validation:
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-apple-darwin
+      - name: Format diagnostics
+        run: |
+          cargo fmt --all
+          git diff -- src
+      - name: Compile
+        run: cargo check --locked --target aarch64-apple-darwin
+      - name: Test
+        run: cargo test --locked --target aarch64-apple-darwin
+      - name: Lint
+        run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
+      - name: WebKit
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          scripts/package-macos.sh aarch64-apple-darwin
+      - name: Check formatting
+        run: git diff --exit-code -- src
