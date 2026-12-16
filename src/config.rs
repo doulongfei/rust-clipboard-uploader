@@ -246,7 +246,11 @@ impl Config {
     pub fn save(&self) -> Result<()> {
         let p = path()?;
         if let Ok(s) = fs::read(&p) {
-            if std::str::from_utf8(&s).ok().and_then(|s| parse(s).ok()).is_none() {
+            if std::str::from_utf8(&s)
+                .ok()
+                .and_then(|s| parse(s).ok())
+                .is_none()
+            {
                 let backup = p.with_extension(format!("invalid-{}.yaml", uuid::Uuid::new_v4()));
                 atomic_write(&backup, &s)?;
             }

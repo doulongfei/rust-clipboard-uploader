@@ -5,7 +5,7 @@ use crate::{
     upload::{self, Failure, Link},
 };
 use anyhow::{ensure, Context, Result};
-use crossbeam_channel::{bounded, select_biased, unbounded, Receiver, Sender, RecvError};
+use crossbeam_channel::{bounded, select_biased, unbounded, Receiver, RecvError, Sender};
 use std::{
     path::PathBuf,
     sync::{
@@ -189,7 +189,9 @@ fn workers(epoch: Arc<AtomicU64>) -> (Sender<Work>, Receiver<Done>) {
 fn invalidate(jobs: &mut [Job], c: &Config, pause: bool) {
     let target = c.target();
     for j in jobs {
-        if matches!(j.row.status,Status::Queued|Status::Waiting(_)) && j.shot.is_some() && (j.target != target || (pause && j.auto))
+        if matches!(j.row.status, Status::Queued | Status::Waiting(_))
+            && j.shot.is_some()
+            && (j.target != target || (pause && j.auto))
         {
             j.row.status = Status::Frozen;
             j.row.message = if j.target != target {
@@ -214,7 +216,12 @@ fn duplicate(old: &Snapshot, new: &Snapshot, elapsed: Duration, c: &Config) -> b
         && old.hash == new.hash
         && elapsed <= Duration::from_secs(c.deduplication.window_seconds)
 }
-fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event),db:Result<Store>) -> Result<()> {
+fn run(
+    mut c: Arc<Config>,
+    commands: Receiver<Command>,
+    tell: &impl Fn(Event),
+    db: Result<Store>,
+) -> Result<()> {
     if db.is_err() {
         tell(Event::Notice("历史数据库不可用，磁盘缓存将暂停".into()));
     }
@@ -388,119 +395,261 @@ fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event),db
             .unwrap_or(tick);
         // Keep control messages ahead of pending snapshots, even under a burst of captures.
         enum Wake {
-            Control(Result<Command,RecvError>),
-            Upload(Result<Done,RecvError>),
-            Capture(Result<Output,RecvError>),
+            Control(Result<Command, RecvError>),
+            Upload(Result<Done, RecvError>),
+            Capture(Result<Output, RecvError>),
             Deadline,
         }
-        let wake=select_biased! {
+        let wake = select_biased! {
             recv(commands) -> m => Wake::Control(m),
             recv(done) -> m => Wake::Upload(m),
             recv(shots) -> m => Wake::Capture(m),
             default(deadline.saturating_duration_since(Instant::now())) => Wake::Deadline,
         };
         match wake {
-        Wake::Control(cmd)=>match cmd{
-        Err(_)|Ok(Command::Stop)=>{
-        epoch.fetch_add(1,Ordering::AcqRel);let _=input.send(Input::Stop);stopping=Some(Instant::now()+Duration::from_secs(2));
-        }
-        Ok(Command::Read(p)) if valid=>{let _=input.send(Input::Manual(p));}
-        Ok(Command::Test) if valid=>{let _=input.send(Input::Test);}
-        Ok(Command::Apply(new))=>{
-        valid=new.validate().is_ok();
-        if valid{http=upload::client(&new)?;}
-        c=new;generation+=1;epoch.store(generation,Ordering::Release);
-        invalidate(&mut jobs,&c,paused||!c.auto_watch);
-        configure(generation,valid,paused,&c);recent=None;dirty=true;
-        }
-        Ok(action @ (Command::Pause(_)|Command::Resume))=>{
-        paused=matches!(action,Command::Pause(_));
-        resume_at=if let Command::Pause(Some(d))=action{Some(Instant::now()+d)}else{None};
-        generation+=1;epoch.store(generation,Ordering::Release);
-        invalidate(&mut jobs,&c,paused);
-        configure(generation,valid,paused,&c);recent=None;dirty=true;
-        }
-        Ok(Command::Retry(id))=>{
-        if let Some(j)=jobs.iter_mut().find(|j|j.row.id==id&&j.row.status.retry()&&j.shot.is_some()){
-        if valid&&j.target==c.target()&&!(j.auto&&(paused||!c.auto_watch)){
-        j.row.status=Status::Queued;j.attempt=0;j.expiry=None;dirty=true;
-        }else{tell(Event::Notice("请恢复原上传配置和监听状态后重试".into()));}
-        }}
-        Ok(action @ (Command::Clear|Command::Remove(_)))=>{
-        jobs.retain(|j|{
-        let drop_it=match &action{Command::Remove(id)=>j.row.id==*id&&!j.row.status.running(),_=>j.shot.is_none()};
-        if drop_it{if let Some(d)=&db{let _=d.forget(&j.row.id);}}
-        !drop_it
-        });dirty=true;
-        }
-        _=>tell(Event::Notice("请先保存有效的图床配置".into()))
-        },
-        Wake::Capture(shot)=>match shot{
-        Ok(Output::Error(n,e))if n==generation=>tell(Event::Notice(e)),
-        Ok(Output::Image(n,s))if n==generation&&valid&&stopping.is_none()=>{
-        if recent.as_ref().is_some_and(|(old,t)|duplicate(old,&s,t.elapsed(),&c)){continue}
-        let id=Uuid::new_v4().to_string();
-        let accept=||->Result<()>{
-        let used:usize=jobs.iter().filter_map(|j|j.shot.as_ref()).map(|s|s.data.len()).sum();
-        ensure!(used+s.data.len()<=c.cache.memory_limit_mb*1048576&&jobs.iter().filter(|j|j.shot.is_some()).count()<c.upload.queue_capacity,"任务或缓存已满，请移除失败任务后重试");
-        if c.cache.mode=="disk"{db.as_ref().context("磁盘缓存不可用")?.cache(&c,&id,&s)?;}
-        Ok(())
-        };
-        if let Err(e)=accept(){tell(Event::Notice(e.to_string()));continue}
-        if s.revision.is_some(){latest=id.clone();}
-        // Deduplication needs only metadata. Do not pin a successfully uploaded image.
-        let fingerprint=Snapshot{data:Arc::from([]),thumb:None,..s.clone()};
-        recent=Some((fingerprint,Instant::now()));
-        jobs.push(Job::new(id,s,&c,generation));dirty=true;
-        }
-        Err(_) if stopping.is_some()=>{if running>0{thread::sleep(Duration::from_millis(10));}},
-        Err(_)=>anyhow::bail!("采集线程退出"),
-        _=>{}
-        },
-        Wake::Upload(result)=>{
-        let msg=result.context("上传线程退出")?;
-        let (id,r)=match msg{Done::Processing(id)=>(id,None),Done::Result(id,r)=>(id,Some(r))};
-        let Some(j)=jobs.iter_mut().find(|j|j.row.id==id&&j.row.status.running())else{continue};
-        dirty=true;
-        let Some(r)=r else{j.row.status=Status::Processing;continue};
-        let Some(s)=j.shot.as_ref()else{continue};
-        match r{
-        Ok(link)=>{
-        let saved=db.as_mut().is_some_and(|d|d.finish(&id,s,&link,j.started.elapsed().as_millis() as i64,c.history.enabled).is_ok());
-        if !saved{if let Some(d)=&db{let _=d.forget(&id);}}
-        j.row.status=Status::Success;j.row.url=link.url.clone();
-        let mut msg="上传成功".to_string();
-        if !saved&&c.history.enabled{msg.push_str(" · 历史未保存");}
-        if j.epoch==generation&&stopping.is_none()&&s.revision.is_some()&&c.copy_to_clipboard{
-        let policy=&c.clipboard.copy_policy;
-        let text=capture::formatted(&c.clipboard.output_format,&link.url);
-        if policy=="force"||(policy=="smart"&&capture::smart(s.revision,capture::revision(),latest==id)){
-        msg.push_str(if capture::copy(&text){" · 已复制"}else{" · 复制失败"});
-        }else if policy=="smart"{msg.push_str(" · 保留当前剪贴板");}
-        }
-        if c.notify_on_success&&stopping.is_none()&&j.epoch==generation{crate::send_notification(&msg,&c.host());}
-        j.row.message=msg.clone();j.shot=None;
-        tell(Event::Refresh);tell(Event::Notice(msg));
-        }
-        Err(e)=>{
-        j.row.message=e.to_string();
-        if let Failure::Retry(_,delay)=&e{
-        if c.auto_retry&&j.epoch==generation&&j.attempt<c.upload.max_retries&&stopping.is_none(){
-        let secs=delay.unwrap_or(c.upload.retry_delays_seconds[j.attempt]);
-        if secs<=3600{j.attempt+=1;j.row.status=Status::Waiting(Instant::now()+Duration::from_secs(secs.max(1)));
-        if let Some(d)=&db{let _=d.stage(&id,"waiting",now()+86400);}continue;}
-        }
-        }
-        j.row.status=if matches!(e,Failure::Unknown(_)){Status::Unknown}else{Status::Failed};
-        let ttl=c.cache.failed_retention_minutes.clamp(1,43200)*60;
-        j.expiry=Some(Instant::now()+Duration::from_secs(ttl));
-        if let Some(d)=&db{let _=d.stage(&id,if j.row.status==Status::Unknown{"sending"}else{"failed"},now()+ttl as i64);}
-        tell(Event::Notice(j.row.message.clone()));
-        }
-        }
-        tracing::info!(task=%id, status=j.row.status.label(),elapsed_ms=j.started.elapsed().as_millis() as u64,"upload");
-        }
-        Wake::Deadline=>{}
+            Wake::Control(cmd) => match cmd {
+                Err(_) | Ok(Command::Stop) => {
+                    epoch.fetch_add(1, Ordering::AcqRel);
+                    let _ = input.send(Input::Stop);
+                    stopping = Some(Instant::now() + Duration::from_secs(2));
+                }
+                Ok(Command::Read(p)) if valid => {
+                    let _ = input.send(Input::Manual(p));
+                }
+                Ok(Command::Test) if valid => {
+                    let _ = input.send(Input::Test);
+                }
+                Ok(Command::Apply(new)) => {
+                    valid = new.validate().is_ok();
+                    if valid {
+                        http = upload::client(&new)?;
+                    }
+                    c = new;
+                    generation += 1;
+                    epoch.store(generation, Ordering::Release);
+                    invalidate(&mut jobs, &c, paused || !c.auto_watch);
+                    configure(generation, valid, paused, &c);
+                    recent = None;
+                    dirty = true;
+                }
+                Ok(action @ (Command::Pause(_) | Command::Resume)) => {
+                    paused = matches!(action, Command::Pause(_));
+                    resume_at = if let Command::Pause(Some(d)) = action {
+                        Some(Instant::now() + d)
+                    } else {
+                        None
+                    };
+                    generation += 1;
+                    epoch.store(generation, Ordering::Release);
+                    invalidate(&mut jobs, &c, paused);
+                    configure(generation, valid, paused, &c);
+                    recent = None;
+                    dirty = true;
+                }
+                Ok(Command::Retry(id)) => {
+                    if let Some(j) = jobs
+                        .iter_mut()
+                        .find(|j| j.row.id == id && j.row.status.retry() && j.shot.is_some())
+                    {
+                        if valid && j.target == c.target() && !(j.auto && (paused || !c.auto_watch))
+                        {
+                            j.row.status = Status::Queued;
+                            j.attempt = 0;
+                            j.expiry = None;
+                            dirty = true;
+                        } else {
+                            tell(Event::Notice("请恢复原上传配置和监听状态后重试".into()));
+                        }
+                    }
+                }
+                Ok(action @ (Command::Clear | Command::Remove(_))) => {
+                    jobs.retain(|j| {
+                        let drop_it = match &action {
+                            Command::Remove(id) => j.row.id == *id && !j.row.status.running(),
+                            _ => j.shot.is_none(),
+                        };
+                        if drop_it {
+                            if let Some(d) = &db {
+                                let _ = d.forget(&j.row.id);
+                            }
+                        }
+                        !drop_it
+                    });
+                    dirty = true;
+                }
+                _ => tell(Event::Notice("请先保存有效的图床配置".into())),
+            },
+            Wake::Capture(shot) => match shot {
+                Ok(Output::Error(n, e)) if n == generation => tell(Event::Notice(e)),
+                Ok(Output::Image(n, s)) if n == generation && valid && stopping.is_none() => {
+                    if recent
+                        .as_ref()
+                        .is_some_and(|(old, t)| duplicate(old, &s, t.elapsed(), &c))
+                    {
+                        continue;
+                    }
+                    let id = Uuid::new_v4().to_string();
+                    let accept = || -> Result<()> {
+                        let used: usize = jobs
+                            .iter()
+                            .filter_map(|j| j.shot.as_ref())
+                            .map(|s| s.data.len())
+                            .sum();
+                        ensure!(
+                            used + s.data.len() <= c.cache.memory_limit_mb * 1048576
+                                && jobs.iter().filter(|j| j.shot.is_some()).count()
+                                    < c.upload.queue_capacity,
+                            "任务或缓存已满，请移除失败任务后重试"
+                        );
+                        if c.cache.mode == "disk" {
+                            db.as_ref().context("磁盘缓存不可用")?.cache(&c, &id, &s)?;
+                        }
+                        Ok(())
+                    };
+                    if let Err(e) = accept() {
+                        tell(Event::Notice(e.to_string()));
+                        continue;
+                    }
+                    if s.revision.is_some() {
+                        latest = id.clone();
+                    }
+                    // Deduplication needs only metadata. Do not pin a successfully uploaded image.
+                    let fingerprint = Snapshot {
+                        data: Arc::from([]),
+                        thumb: None,
+                        ..s.clone()
+                    };
+                    recent = Some((fingerprint, Instant::now()));
+                    jobs.push(Job::new(id, s, &c, generation));
+                    dirty = true;
+                }
+                Err(_) if stopping.is_some() => {
+                    if running > 0 {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                Err(_) => anyhow::bail!("采集线程退出"),
+                _ => {}
+            },
+            Wake::Upload(result) => {
+                let msg = result.context("上传线程退出")?;
+                let (id, r) = match msg {
+                    Done::Processing(id) => (id, None),
+                    Done::Result(id, r) => (id, Some(r)),
+                };
+                let Some(j) = jobs
+                    .iter_mut()
+                    .find(|j| j.row.id == id && j.row.status.running())
+                else {
+                    continue;
+                };
+                dirty = true;
+                let Some(r) = r else {
+                    j.row.status = Status::Processing;
+                    continue;
+                };
+                let Some(s) = j.shot.as_ref() else { continue };
+                match r {
+                    Ok(link) => {
+                        let saved = db.as_mut().is_some_and(|d| {
+                            d.finish(
+                                &id,
+                                s,
+                                &link,
+                                j.started.elapsed().as_millis() as i64,
+                                c.history.enabled,
+                            )
+                            .is_ok()
+                        });
+                        if !saved {
+                            if let Some(d) = &db {
+                                let _ = d.forget(&id);
+                            }
+                        }
+                        j.row.status = Status::Success;
+                        j.row.url = link.url.clone();
+                        let mut msg = "上传成功".to_string();
+                        if !saved && c.history.enabled {
+                            msg.push_str(" · 历史未保存");
+                        }
+                        if j.epoch == generation
+                            && stopping.is_none()
+                            && s.revision.is_some()
+                            && c.copy_to_clipboard
+                        {
+                            let policy = &c.clipboard.copy_policy;
+                            let text = capture::formatted(&c.clipboard.output_format, &link.url);
+                            if policy == "force"
+                                || (policy == "smart"
+                                    && capture::smart(
+                                        s.revision,
+                                        capture::revision(),
+                                        latest == id,
+                                    ))
+                            {
+                                msg.push_str(if capture::copy(&text) {
+                                    " · 已复制"
+                                } else {
+                                    " · 复制失败"
+                                });
+                            } else if policy == "smart" {
+                                msg.push_str(" · 保留当前剪贴板");
+                            }
+                        }
+                        if c.notify_on_success && stopping.is_none() && j.epoch == generation {
+                            crate::send_notification(&msg, &c.host());
+                        }
+                        j.row.message = msg.clone();
+                        j.shot = None;
+                        tell(Event::Refresh);
+                        tell(Event::Notice(msg));
+                    }
+                    Err(e) => {
+                        j.row.message = e.to_string();
+                        if let Failure::Retry(_, delay) = &e {
+                            if c.auto_retry
+                                && j.epoch == generation
+                                && j.attempt < c.upload.max_retries
+                                && stopping.is_none()
+                            {
+                                let secs =
+                                    delay.unwrap_or(c.upload.retry_delays_seconds[j.attempt]);
+                                if secs <= 3600 {
+                                    j.attempt += 1;
+                                    j.row.status = Status::Waiting(
+                                        Instant::now() + Duration::from_secs(secs.max(1)),
+                                    );
+                                    if let Some(d) = &db {
+                                        let _ = d.stage(&id, "waiting", now() + 86400);
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        j.row.status = if matches!(e, Failure::Unknown(_)) {
+                            Status::Unknown
+                        } else {
+                            Status::Failed
+                        };
+                        let ttl = c.cache.failed_retention_minutes.clamp(1, 43200) * 60;
+                        j.expiry = Some(Instant::now() + Duration::from_secs(ttl));
+                        if let Some(d) = &db {
+                            let _ = d.stage(
+                                &id,
+                                if j.row.status == Status::Unknown {
+                                    "sending"
+                                } else {
+                                    "failed"
+                                },
+                                now() + ttl as i64,
+                            );
+                        }
+                        tell(Event::Notice(j.row.message.clone()));
+                    }
+                }
+                tracing::info!(task=%id, status=j.row.status.label(),elapsed_ms=j.started.elapsed().as_millis() as u64,"upload");
+            }
+            Wake::Deadline => {}
         }
     }
     Ok(())

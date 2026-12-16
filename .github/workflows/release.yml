@@ -1,8 +1,8 @@
-name: CI / Release
+name: macOS CI / Release
 
 on:
   push:
-    branches: [master, refactor/mac-upload-service]
+    branches: [master]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/refactor/mac-upload-service' }}
+  cancel-in-progress: false
 
 jobs:
   prepare:
@@ -76,13 +76,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Preview formatting and dependency changes
-        if: github.ref == 'refs/heads/refactor/mac-upload-service'
-        run: |
-          cargo metadata --format-version 1 > /dev/null
-          cargo fmt
-          git diff -- Cargo.lock src | gzip | base64 | fold -w 1800 | sed 's/^/PATCH64=/'
-          echo
       - name: Check formatting and compilation
         run: |
           cargo fmt --check
@@ -97,12 +90,10 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Audit Rust targets
-        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- --cap-lints warn
+        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: Build
-        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Configure optional Developer ID signing
-        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -137,7 +128,6 @@ jobs:
             echo "MACOS_NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           fi
       - name: Package macOS DMG
-        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         env:
           MACOS_TEST_LOGIN_ITEM: '1'
         run: bash scripts/package-macos.sh '${{ matrix.target }}'
@@ -149,7 +139,6 @@ jobs:
             security delete-keychain "$RUNNER_TEMP/clipboard-signing.keychain-db"
           fi
       - uses: actions/upload-artifact@v4
-        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         with:
           name: ${{ matrix.artifact }}
           path: dist/*
@@ -171,17 +160,45 @@ jobs:
       - name: Prepare release notes
         shell: bash
         run: |
+          (cd artifacts && sha256sum --check *.sha256)
+          test "$(find artifacts -name '*.dmg' | wc -l)" -eq 2
           cp packaging/macos/release-notes.md "$RUNNER_TEMP/release-notes.md"
           for info in artifacts/*-build-info.txt; do
-            cat "$info" >> "$RUNNER_TEMP/release-notes.md"
+            cat "$info" | tee -a "$RUNNER_TEMP/release-notes.md"
           done
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.prepare.outputs.version }}
           target_commitish: ${{ github.sha }}
+          make_latest: true
           body_path: ${{ runner.temp }}/release-notes.md
           fail_on_unmatched_files: true
           files: |
             artifacts/*.dmg
             artifacts/*.sha256
             artifacts/*-build-info.txt
+
+      - name: Verify published DMGs
+        uses: actions/github-script@v7
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        with:
+          script: |
+            const version = process.env.APP_VERSION;
+            const { data } = await github.rest.repos.getReleaseByTag({
+              ...context.repo, tag: 'v' + version
+            });
+            if (data.draft || data.prerelease) throw Error('Release was not published');
+            const fs = require('node:fs');
+            const crypto = require('node:crypto');
+            for (const arch of ['arm64', 'x86_64']) {
+              const name = 'RustClipboardUploader-' + version + '-macos-' + arch + '.dmg';
+              for (const file of [name, name + '.sha256', 'macos-' + arch + '-build-info.txt']) {
+                const asset = data.assets.find(a => a.name === file);
+                const bytes = fs.readFileSync('artifacts/' + file);
+                const digest = 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex');
+                if (!asset || asset.state !== 'uploaded' || !bytes.length || asset.size !== bytes.length ||
+                    (asset.digest && asset.digest !== digest)) throw Error('Invalid asset ' + file);
+                core.info(asset.browser_download_url + ' ' + bytes.length + ' ' + digest);
+              }
+            }

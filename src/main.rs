@@ -436,10 +436,10 @@ fn main() {
         notice = format!("配置未加载 · {e}，原文件保留");
         config::Config::default()
     }));
-    #[cfg(target_os="macos")]
-        if let Err(error) = macos::init_logging(&cfg.logging) {
-            eprintln!("无法初始化日志：{error}");
-        }
+    #[cfg(target_os = "macos")]
+    if let Err(error) = macos::init_logging(&cfg.logging) {
+        eprintln!("无法初始化日志：{error}");
+    }
     let level = cfg
         .logging
         .level

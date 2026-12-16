@@ -9,7 +9,7 @@ use anyhow::{ensure, Result};
 use crossbeam_channel::Receiver;
 use egui::{self, Color32, RichText, Ui};
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -65,28 +65,50 @@ fn field(ui: &mut Ui, name: &str, text: &mut String, hint: &str) {
             .desired_width(f32::INFINITY),
     );
 }
-#[cfg(target_os="macos")]
-fn pairs(ui:&mut Ui,label:&str,entries:&mut config::Pairs,mask:bool){
-    ui.push_id(label,|ui|{
-        ui.horizontal(|ui|{
+#[cfg(target_os = "macos")]
+fn pairs(ui: &mut Ui, label: &str, entries: &mut config::Pairs, mask: bool) {
+    ui.push_id(label, |ui| {
+        ui.horizontal(|ui| {
             ui.strong(label);
-            if ui.small_button("添加").clicked(){entries.entry(String::new()).or_default();}
+            if ui.small_button("添加").clicked() {
+                entries.entry(String::new()).or_default();
+            }
         });
-        let mut rename=None;
-        let mut remove=None;
-        for(k,v) in entries.iter_mut(){
-            ui.horizontal(|ui|{
-                let mut key=k.clone();
-                if ui.add(egui::TextEdit::singleline(&mut key).desired_width(160.).hint_text("字段名")).changed(){
-                    rename=Some((k.clone(),key));
+        let mut rename = None;
+        let mut remove = None;
+        for (k, v) in entries.iter_mut() {
+            ui.horizontal(|ui| {
+                let mut key = k.clone();
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut key)
+                            .desired_width(160.)
+                            .hint_text("字段名"),
+                    )
+                    .changed()
+                {
+                    rename = Some((k.clone(), key));
                 }
-                ui.add(egui::TextEdit::singleline(v).desired_width(220.).hint_text("值").password(mask));
-                if ui.small_button("删除").clicked(){remove=Some(k.clone());}
+                ui.add(
+                    egui::TextEdit::singleline(v)
+                        .desired_width(220.)
+                        .hint_text("值")
+                        .password(mask),
+                );
+                if ui.small_button("删除").clicked() {
+                    remove = Some(k.clone());
+                }
             });
         }
-        if let Some(k)=remove{entries.remove(&k);}
-        if let Some((old,new))=rename{
-            if !entries.contains_key(&new){if let Some(v)=entries.remove(&old){entries.insert(new,v);}}
+        if let Some(k) = remove {
+            entries.remove(&k);
+        }
+        if let Some((old, new)) = rename {
+            if !entries.contains_key(&new) {
+                if let Some(v) = entries.remove(&old) {
+                    entries.insert(new, v);
+                }
+            }
         }
     });
 }
@@ -124,7 +146,7 @@ impl App {
                 saved.validate().unwrap_err().to_string()
             }
         }
-        let db=Store::open().ok();
+        let db = Store::open().ok();
         let mut app = Self {
             service: Service::start(saved.clone(), ctx.clone()),
             events: crate::events(ctx),
@@ -181,17 +203,24 @@ impl App {
         let mut c = self.draft_value()?;
         c.upload_url = c.upload_url.trim().to_string();
         let changed = c.upload_url != self.saved.upload_url;
-        if changed && !c.upload_url.is_empty()
+        if changed
+            && !c.upload_url.is_empty()
             && self.saved.credential_ref.is_some()
             && c.credential_ref == self.saved.credential_ref
             && self.secret.is_empty()
         {
             anyhow::bail!("目标已更改，请重新填写凭证或移除原引用")
         }
-        if changed && !c.upload_url.is_empty() && self.saved.headers.iter().any(|(k,v)|
-            !matches!(k.to_ascii_lowercase().as_str(),"accept"|"user-agent") &&
-            c.headers.iter().any(|(name,value)|name.eq_ignore_ascii_case(k)&&value==v)
-            &&(self.secret.is_empty()||!k.eq_ignore_ascii_case(&c.auth.header))) {
+        if changed
+            && !c.upload_url.is_empty()
+            && self.saved.headers.iter().any(|(k, v)| {
+                !matches!(k.to_ascii_lowercase().as_str(), "accept" | "user-agent")
+                    && c.headers
+                        .iter()
+                        .any(|(name, value)| name.eq_ignore_ascii_case(k) && value == v)
+                    && (self.secret.is_empty() || !k.eq_ignore_ascii_case(&c.auth.header))
+            })
+        {
             anyhow::bail!("目标已更改，请先在高级设置移除旧请求头并保存")
         }
         if !self.secret.is_empty() {
@@ -203,7 +232,9 @@ impl App {
         if ready {
             c.validate()?;
         } else {
-            c.auto_watch = false; c.headers.clear();c.credential_ref=None;
+            c.auto_watch = false;
+            c.headers.clear();
+            c.credential_ref = None;
             ensure!(self.secret.is_empty(), "请先配置地址");
         }
         #[cfg(target_os = "macos")]
@@ -502,18 +533,18 @@ impl App {
             let id = row.id;
             let detail = format!("{}  {}  {}", row.date, row.source, crate::short(&row.src));
             if let Some(bytes) = &row.thumb {
-                if !self.textures.contains_key(&id) {
+                if let Entry::Vacant(entry) = self.textures.entry(id) {
                     if let Ok(img) = capture::decode(bytes) {
                         let rgba = img.to_rgba8();
                         let color = egui::ColorImage::from_rgba_unmultiplied(
                             [img.width() as usize, img.height() as usize],
                             &rgba,
                         );
-                        self.textures.insert(
-                            id,
-                            ui.ctx()
-                                .load_texture(id.to_string(), color, Default::default()),
-                        );
+                        entry.insert(ui.ctx().load_texture(
+                            id.to_string(),
+                            color,
+                            Default::default(),
+                        ));
                     }
                 }
             }
@@ -649,10 +680,12 @@ impl App {
                         field(ui, "图片写入路径", &mut c.request.image_pointer, "/image");
                     }
                     if c.response_map.is_none() {
-                        let mut rule=c.response.clone().unwrap_or_else(||"text".into());
-                        let prev=rule.clone();
-                        field(ui,"响应解析",&mut rule,"text、json.data[0].url、[0].url");
-                        if rule!=prev{c.response=Some(rule);}
+                        let mut rule = c.response.clone().unwrap_or_else(|| "text".into());
+                        let prev = rule.clone();
+                        field(ui, "响应解析", &mut rule, "text、json.data[0].url、[0].url");
+                        if rule != prev {
+                            c.response = Some(rule);
+                        }
                         if ui.button("使用高级响应映射").clicked() {
                             c.response = None;
                             c.response_map = Some(config::Mapping {
@@ -666,19 +699,32 @@ impl App {
                         if ui.text_edit_singleline(&mut paths).changed() {
                             m.url_paths = paths.split(',').map(|x| x.trim().into()).collect();
                         }
-                        let mut check=m.success.is_some();
-                    if ui.checkbox(&mut check,"校验业务状态（按 JSON 类型精确比较）").changed(){
-                        m.success=check.then(||config::Condition{path:"/code".into(),equals:serde_json::json!(0)});
-                    }
-                    if let Some(cond)=&mut m.success{
-                        field(ui,"状态字段",&mut cond.path,"/code");
-                        ui.horizontal(|ui|{
-                            ui.label("期望值");
-                            let mut v=cond.equals.as_str().map(str::to_owned).unwrap_or_else(||cond.equals.to_string());
-                            if ui.text_edit_singleline(&mut v).changed(){cond.equals=serde_json::from_str(&v).unwrap_or(serde_json::Value::String(v));}
-                        });
-                    }
-                    if ui.button("切回简单路径").clicked() {
+                        let mut check = m.success.is_some();
+                        if ui
+                            .checkbox(&mut check, "校验业务状态（按 JSON 类型精确比较）")
+                            .changed()
+                        {
+                            m.success = check.then(|| config::Condition {
+                                path: "/code".into(),
+                                equals: serde_json::json!(0),
+                            });
+                        }
+                        if let Some(cond) = &mut m.success {
+                            field(ui, "状态字段", &mut cond.path, "/code");
+                            ui.horizontal(|ui| {
+                                ui.label("期望值");
+                                let mut v = cond
+                                    .equals
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| cond.equals.to_string());
+                                if ui.text_edit_singleline(&mut v).changed() {
+                                    cond.equals = serde_json::from_str(&v)
+                                        .unwrap_or(serde_json::Value::String(v));
+                                }
+                            });
+                        }
+                        if ui.button("切回简单路径").clicked() {
                             c.response_map = None;
                             c.response = Some("json.url".into());
                         }
@@ -687,13 +733,20 @@ impl App {
                 #[cfg(target_os = "macos")]
                 {
                     ui.separator();
-                    ui.collapsing("鉴权与自定义请求头",|ui|{
-                        field(ui,"凭证 Header",&mut c.auth.header,"Authorization");
-                        field(ui,"前缀（Bearer 后保留一个空格）",&mut c.auth.prefix,"可留空");
-                        pairs(ui,"静态请求头",&mut c.headers,true);
-                        if c.provider=="custom_http"{
-                            pairs(ui,"Query 参数",&mut c.request.query,false);
-                            if c.request.body=="multipart"{pairs(ui,"附加表单",&mut c.request.fields,false);}
+                    ui.collapsing("鉴权与自定义请求头", |ui| {
+                        field(ui, "凭证 Header", &mut c.auth.header, "Authorization");
+                        field(
+                            ui,
+                            "前缀（Bearer 后保留一个空格）",
+                            &mut c.auth.prefix,
+                            "可留空",
+                        );
+                        pairs(ui, "静态请求头", &mut c.headers, true);
+                        if c.provider == "custom_http" {
+                            pairs(ui, "Query 参数", &mut c.request.query, false);
+                            if c.request.body == "multipart" {
+                                pairs(ui, "附加表单", &mut c.request.fields, false);
+                            }
                         }
                     });
                     ui.label(if c.credential_ref.is_some() {

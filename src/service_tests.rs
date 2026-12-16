@@ -54,49 +54,84 @@ fn thousand_jobs_keep_original_bytes_and_target() {
 }
 
 #[test]
-fn background_service_retries_original_when_source_changes(){
-    use std::io::{Read,Write};
-    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut c=fixture();
-    c.auto_watch=false;
-    c.upload_url=format!("http://{}/upload",listener.local_addr().unwrap());
-    c.confirm_http=true;
-    c.request.body="binary".into();
-    c.upload.retry_delays_seconds=vec![1,2];
+fn background_service_retries_original_when_source_changes() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut c = fixture();
+    c.auto_watch = false;
+    c.upload_url = format!("http://{}/upload", listener.local_addr().unwrap());
+    c.confirm_http = true;
+    c.request.body = "binary".into();
+    c.upload.retry_delays_seconds = vec![1, 2];
     c.validate().unwrap();
-    let dir=tempfile::tempdir().unwrap();
-    let db=Store::at(&dir.path().join("test.db")).unwrap();
-    let path=dir.path().join("sample.png");
-    let original=capture::encode(&image::DynamicImage::new_rgba8(8,8),image::ImageFormat::Png).unwrap();
-    std::fs::write(&path,&original).unwrap();
-    let file=path.clone();
-    let server=thread::spawn(move||{
-        for code in [429,200]{
-            let(mut stream,_)=listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
-            let mut head=Vec::new();
-            while !head.ends_with(b"\r\n\r\n"){let mut byte=[0];stream.read_exact(&mut byte).unwrap();head.push(byte[0]);}
-            let mut data=vec![0;original.len()];stream.read_exact(&mut data).unwrap();
-            assert_eq!(data,original);
-            if code==429{std::fs::write(&file,b"replaced after original request").unwrap();}
-            let payload="https://cdn.example.com/done";
-            write!(stream,"HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",payload.len()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::at(&dir.path().join("test.db")).unwrap();
+    let path = dir.path().join("sample.png");
+    let original = capture::encode(
+        &image::DynamicImage::new_rgba8(8, 8),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let file = path.clone();
+    let server = thread::spawn(move || {
+        for code in [429, 200] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let mut data = vec![0; original.len()];
+            stream.read_exact(&mut data).unwrap();
+            assert_eq!(data, original);
+            if code == 429 {
+                std::fs::write(&file, b"replaced after original request").unwrap();
+            }
+            let payload = "https://cdn.example.com/done";
+            write!(
+                stream,
+                "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            )
+            .unwrap();
         }
     });
-    let (tx,cmd)=unbounded();let (events,rx)=unbounded();
-    let engine=thread::spawn(move||run(Arc::new(c),cmd,&|e|{let _=events.send(e);},Ok(db)));
+    let (tx, cmd) = unbounded();
+    let (events, rx) = unbounded();
+    let engine = thread::spawn(move || {
+        run(
+            Arc::new(c),
+            cmd,
+            &|e| {
+                let _ = events.send(e);
+            },
+            Ok(db),
+        )
+    });
     tx.send(Command::Read(Some(path))).unwrap();
-    let mut waiting=false;
-    loop{
-        if let Event::Rows(rows,_)=rx.recv_timeout(Duration::from_secs(10)).unwrap(){
-            if let Some(r)=rows.first(){
-                if matches!(r.status,Status::Waiting(_)){waiting=true;}
-                if !r.status.active(){assert_eq!(r.status,Status::Success,"{}",r.message);break;}
+    let mut waiting = false;
+    loop {
+        if let Event::Rows(rows, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            if let Some(r) = rows.first() {
+                if matches!(r.status, Status::Waiting(_)) {
+                    waiting = true;
+                }
+                if !r.status.active() {
+                    assert_eq!(r.status, Status::Success, "{}", r.message);
+                    break;
+                }
             }
         }
     }
     assert!(waiting);
-    tx.send(Command::Stop).unwrap();engine.join().unwrap().unwrap();server.join().unwrap();
-    let store=Store::at(&dir.path().join("test.db")).unwrap();
-    assert_eq!(store.list(0,5,"").unwrap().len(),1);
+    tx.send(Command::Stop).unwrap();
+    engine.join().unwrap().unwrap();
+    server.join().unwrap();
+    let store = Store::at(&dir.path().join("test.db")).unwrap();
+    assert_eq!(store.list(0, 5, "").unwrap().len(), 1);
 }

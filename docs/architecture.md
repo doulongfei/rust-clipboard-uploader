@@ -1,8 +1,15 @@
 # Rust Clipboard Uploader 架构设计与实施方案
 
-> 设计基线为 [v1.0.8 · c3a7ea4](https://github.com/doulongfei/rust-clipboard-uploader/tree/c3a7ea44fad4ef627433ef603e5c3e389b450888)，评审日期为 2026-12-16。本文记录目标设计和验收标准。只有明确标注「v1.0.8 可用」的配置适用于当前版本。文中的版本号、参数和性能指标属于规划。
+> 设计基线为 [v1.0.8 · c3a7ea4](https://github.com/doulongfei/rust-clipboard-uploader/tree/c3a7ea44fad4ef627433ef603e5c3e389b450888)，评审日期为 2026-12-16。本文记录目标设计和验收标准。v1.5.0 已合并交付 macOS 客户端与第二版配置。各阶段版本号代表原计划，性能数字仍是待实机验证的目标。使用说明见 [README](../README.md)。
 
 [产品边界](#产品边界) · [运行架构](#运行架构) · [剪贴板监听](#剪贴板监听) · [任务与重试](#任务与重试) · [通用上传接口](#通用上传接口) · [配置与迁移](#配置与迁移) · [存储与界面](#存储与界面) · [实施与验收](#实施与验收)
+
+## v1.5.0 实现说明
+
+- 当前发布范围为 macOS 13 及以上，Apple Silicon 和 Intel 各一份 DMG。Windows、Linux 保留源码，原生事件后端与出包暂缓。下文跨平台部分记录后续方向。
+- 采集、调度、接口、持久化、配置与界面分别位于 `src/capture.rs`、`src/service.rs`、`src/upload.rs`、`src/storage.rs`、`src/config.rs` 与 `src/ui.rs`。两个接口共享请求与响应函数，macOS 凭证直接使用 Security Framework。
+- SQLite 沿用原 history 表，metadata 存放结果详情。启用磁盘缓存后 pending 保存待处理图片和目标摘要，重启核对后由用户手动恢复。未启用时重启不会恢复内存任务。任务尝试记录保留在运行状态与脱敏日志中。
+- 可选目录配置为顶层 `watch_directory` 绝对路径，设置为 null 时关闭。旧默认站点确认字段为 `confirmed_legacy_host`，明文 HTTP 需另行确认 `confirm_http`。现有图床无需升级，客户端不假设服务端提供幂等上传。
 
 ## 产品边界
 
@@ -171,7 +178,7 @@ copy_to_clipboard: false
 
 ### 目标版 HTTP 配置契约
 
-以下带 `config_version: 2` 的示例为拟议格式。实现前请勿交给 v1.0.8，它可能忽略新字段。前端和配置文件应使用同一套验证器。
+以下带 `config_version: 2` 的示例适用于 v1.5.0。请勿交给 v1.0.8，它可能忽略新字段。前端和配置文件应使用同一套验证器。
 
 | 字段 | 规则 |
 | --- | --- |
