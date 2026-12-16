@@ -193,7 +193,9 @@ pub fn parse(c: &Config, text: &str) -> Result<Link> {
     }
     if plain {
         ensure!(
-            item["src"].as_str().is_some_and(|s| s.starts_with("/file/"))
+            item["src"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("/file/"))
                 && item["code"].is_null()
                 && item["status"].is_null(),
             "返回了 JSON，请配置响应路径"
@@ -258,7 +260,9 @@ fn endpoint(c: &Config) -> Result<Url> {
             let valid = match key.as_str() {
                 "serverCompress" | "autoRetry" => matches!(val.as_str(), "true" | "false"),
                 "channelName" => !val.trim().is_empty(),
-                "uploadNameType" => matches!(val.as_str(), "default" | "origin" | "index" | "short"),
+                "uploadNameType" => {
+                    matches!(val.as_str(), "default" | "origin" | "index" | "short")
+                }
                 "namingPolicy" => val == "auto",
                 _ => false,
             };
@@ -294,7 +298,10 @@ fn endpoint(c: &Config) -> Result<Url> {
     }
     for (key, val) in pairs {
         if let Some((_, old)) = url.query_pairs().find(|(k, _)| k == key.as_str()) {
-            ensure!(c.provider == "imgbed" && old == val, "查询参数冲突，请核对地址与表单");
+            ensure!(
+                c.provider == "imgbed" && old == val,
+                "查询参数冲突，请核对地址与表单"
+            );
             continue;
         }
         url.query_pairs_mut().append_pair(&key, &val);
@@ -504,9 +511,17 @@ fn sample(body: &str) -> Option<String> {
             Value::Object(map) => {
                 map.retain(|key, _| {
                     let k = key.to_ascii_lowercase();
-                    !["secret", "token", "auth", "password", "cookie", "key", "signature"]
-                        .iter()
-                        .any(|name| k.contains(name))
+                    ![
+                        "secret",
+                        "token",
+                        "auth",
+                        "password",
+                        "cookie",
+                        "key",
+                        "signature",
+                    ]
+                    .iter()
+                    .any(|name| k.contains(name))
                 });
                 for item in map.values_mut() {
                     scrub(item, found);
@@ -551,12 +566,15 @@ mod tests {
     fn bed_params_are_sent_once() {
         let mut c = Config {
             provider: "imgbed".into(),
-            upload_url: "https://example.org/upload?uploadChannel=telegram&uploadFolder=demo".into(),
+            upload_url: "https://example.org/upload?uploadChannel=telegram&uploadFolder=demo"
+                .into(),
             ..Default::default()
         };
         c.imgbed.upload_channel = "telegram".into();
         c.imgbed.upload_folder = "demo".into();
-        c.request.query.insert("serverCompress".into(), "false".into());
+        c.request
+            .query
+            .insert("serverCompress".into(), "false".into());
         let url = endpoint(&c).unwrap();
         assert_eq!(url.query_pairs().count(), 4);
         assert!(url.as_str().contains("serverCompress=false"));

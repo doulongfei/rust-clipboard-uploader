@@ -108,7 +108,7 @@ fn remote(c: &Config, link: &str) -> Option<Url> {
         && url.query().is_none()
         && url.fragment().is_none()
         && (!bed || url.path().starts_with("/file/")))
-        .then_some(url)
+    .then_some(url)
 }
 
 impl App {
