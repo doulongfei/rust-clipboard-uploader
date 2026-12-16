@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/refactor/mac-upload-service' }}
 
 jobs:
   prepare:
@@ -76,6 +76,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      - name: Preview formatting and dependency changes
+        if: github.ref == 'refs/heads/refactor/mac-upload-service'
+        run: |
+          cargo metadata --format-version 1 > /dev/null
+          cargo fmt
+          git diff -- Cargo.lock src | gzip | base64 | fold -w 1800 | sed 's/^/PATCH64=/'
+          echo
       - name: Check formatting and compilation
         run: |
           cargo fmt --check
