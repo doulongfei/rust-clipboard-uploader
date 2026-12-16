@@ -122,6 +122,7 @@ void rcu_web_publish(const char *json) {
         arguments:@{@"packet":[NSString stringWithUTF8String:json]}
         inFrame:nil inContentWorld:WKContentWorld.pageWorld
         completionHandler:^(id value, NSError *error) {
+            (void)value;
             if (error && desktop.loaded) [desktop fail];
         }];
 }
