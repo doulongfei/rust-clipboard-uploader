@@ -1,5 +1,6 @@
 mod capture;
 mod config;
+mod imgbed;
 #[cfg(target_os = "macos")]
 mod macos;
 mod pause;

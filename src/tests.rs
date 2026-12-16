@@ -239,7 +239,7 @@ fn local(mut c: Config, code: u16, body: &str) -> (Result<upload::Link, upload::
         stream.write_all(payload.as_bytes()).unwrap();
         String::from_utf8(b).unwrap()
     });
-    let v = upload::send(&upload::client(&c).unwrap(), &c, b"snapshot-a", || {});
+    let v = upload::send(&upload::client(&c).unwrap(), &c, b"snapshot-a", &Default::default(), || {});
     (v, h.join().unwrap())
 }
 #[test]

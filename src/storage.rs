@@ -11,6 +11,7 @@ use std::path::Path;
 pub struct Record {
     pub id: i64,
     pub url: String,
+    pub link: Link,
     pub date: String,
     pub thumb: Option<Vec<u8>>,
     pub source: String,
@@ -66,13 +67,16 @@ impl Store {
             tx.prepare("SELECT id,url,src,uploaded_at FROM history LIMIT 0")?;
             tx.commit()?;
         }
-        db.execute_batch("PRAGMA secure_delete=ON;")?;
+        db.execute_batch("PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS pending_plans(uid TEXT PRIMARY KEY, plan TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS plan_cleanup AFTER DELETE ON pending BEGIN DELETE FROM pending_plans WHERE uid=OLD.uid; END;")?;
         Ok(Self(db))
     }
     pub fn list(&self, offset: usize, limit: usize, search: &str) -> Result<Vec<Record>> {
-        let mut q=self.0.prepare("SELECT h.id,h.url,h.uploaded_at,m.thumb,coalesce(m.source,''),h.src,coalesce(m.width,0),coalesce(m.height,0) FROM history h LEFT JOIN metadata m ON h.id=m.history_id WHERE instr(lower(h.url||' '||h.uploaded_at),lower(?1))>0 ORDER BY h.id DESC LIMIT ?2 OFFSET ?3")?;
+        let mut q=self.0.prepare("SELECT h.id,h.url,h.uploaded_at,m.thumb,coalesce(m.source,''),h.src,coalesce(m.width,0),coalesce(m.height,0),m.extra FROM history h LEFT JOIN metadata m ON h.id=m.history_id WHERE instr(lower(h.url||' '||h.uploaded_at),lower(?1))>0 ORDER BY h.id DESC LIMIT ?2 OFFSET ?3")?;
         let rows = q.query_map(params![search, limit, offset], |r| {
             Ok(Record {
+                link:r.get::<_,Option<String>>(8)?.and_then(|s|serde_json::from_str(&s).ok()).unwrap_or_default(),
                 id: r.get(0)?,
                 url: r.get(1)?,
                 date: r.get(2)?,
@@ -166,7 +170,8 @@ impl Store {
             used + s.data.len() <= c.cache.disk_limit_mb * 1048576,
             "磁盘队列已满"
         );
-        self.0.execute(
+        let tx=self.0.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO pending VALUES(?1,?2,?3,?4,?5,?6,?7,'queued',?8)",
             params![
                 id,
@@ -179,6 +184,12 @@ impl Store {
                 now() + 86400
             ],
         )?;
+        tx.execute("INSERT INTO pending_plans VALUES(?1,?2)",params![id,serde_json::to_string(&s.plan)?])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn save_plan(&self,id:&str,plan:&crate::imgbed::Plan)->Result<()>{
+        self.0.execute("INSERT OR REPLACE INTO pending_plans VALUES(?1,?2)",params![id,serde_json::to_string(plan)?])?;
         Ok(())
     }
     pub fn stage(&self, id: &str, state: &str, expiry: i64) -> Result<()> {
@@ -199,7 +210,7 @@ impl Store {
         if c.cache.mode != "disk" {
             return Ok(result);
         }
-        let mut q=self.0.prepare("SELECT uid,bytes,hash,source,width,height,state,length(bytes),expires FROM pending WHERE target IN (?1,?2) ORDER BY rowid")?;
+        let mut q=self.0.prepare("SELECT uid,bytes,hash,source,width,height,state,length(bytes),expires,(SELECT plan FROM pending_plans WHERE uid=pending.uid) FROM pending WHERE target IN (?1,?2) ORDER BY rowid")?;
         let mut rows = q.query([c.target(), c.legacy_target()])?;
         let mut left = c.cache.memory_limit_mb * 1048576;
         while let Some(r) = rows.next()? {
@@ -208,7 +219,10 @@ impl Store {
                 break;
             }
             let data: Vec<u8> = r.get(1)?;
-            let s = Snapshot::new(data, r.get(4)?, r.get(5)?, "恢复");
+            let mut s = Snapshot::new(data, r.get(4)?, r.get(5)?, "恢复");
+            if let Some(plan)=r.get::<_,Option<String>>(9)? {
+                s.plan=serde_json::from_str(&plan).context("无法恢复上传计划")?;
+            }
             ensure!(
                 s.hash == r.get::<_, String>(2)?,
                 "离线缓存校验失败，已停止恢复"

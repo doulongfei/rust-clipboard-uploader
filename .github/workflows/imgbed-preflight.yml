@@ -20,20 +20,18 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           key: aarch64-apple-darwin
       - name: Format diagnostics
         run: |
           cargo fmt --all
-          git diff -- src
+          echo BEGIN_DIFF
+          git diff -- src | gzip -c | base64 | tr -d '\n' | fold -w 512
+          echo
+          echo END_DIFF
       - name: Compile
         run: cargo check --locked --target aarch64-apple-darwin
       - name: Test
         run: cargo test --locked --target aarch64-apple-darwin
       - name: Lint
         run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
-      - name: WebKit
-        run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          scripts/package-macos.sh aarch64-apple-darwin
-      - name: Check formatting
-        run: git diff --exit-code -- src

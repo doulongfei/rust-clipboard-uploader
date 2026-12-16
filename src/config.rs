@@ -30,6 +30,8 @@ options!(Auth {
     prefix: String = "Bearer ".into(),
 });
 options!(ImgBed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<crate::imgbed::Policy> = None,
     upload_folder: String = String::new(),
     upload_channel: String = String::new(),
     auto_date_folder: bool = false,
@@ -144,6 +146,7 @@ pub fn parse(s: &str) -> Result<Config> {
     ensure!(c.config_version == 2, "不支持此配置版本");
     c.method.make_ascii_uppercase();
     c.upload_url = c.upload_url.trim().to_owned();
+    crate::imgbed::normalize(&mut c);
     Ok(c)
 }
 pub fn load() -> Result<Config> {
@@ -335,6 +338,10 @@ impl Config {
 }
 #[cfg(target_os = "macos")]
 const SERVICE: &str = "com.doulongfei.clipboard-uploader";
+#[cfg(target_os = "macos")]
+pub fn remove_new_secret(id:&str) {
+    let _=security_framework::passwords::delete_generic_password(SERVICE,id);
+}
 #[cfg(target_os = "macos")]
 pub fn set_secret(id: &str, s: &str) -> Result<()> {
     ensure!(!s.trim().is_empty(), "凭证不能为空");

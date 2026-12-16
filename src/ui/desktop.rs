@@ -45,6 +45,7 @@ extern "C" fn receive(text: *const c_char) {
 #[derive(Default)]
 pub(super) struct Desktop {
     images: preview::Pool,
+    pub catalog_dirty: bool,
     pub installed: bool,
     pub rows: bool,
     pub history: bool,
@@ -88,6 +89,7 @@ fn record(r: &Record) -> Value {
     json!({
         "id": r.id.to_string(), "source": r.source, "url": r.url,
         "date": r.date, "src": r.src, "dimensions": r.dimensions,
+        "preview":r.link.original_url,"expires":r.link.expires_at,"expired":r.link.expired(),
         "thumb": thumbnail(r.thumb.as_deref())
     })
 }
@@ -98,6 +100,7 @@ fn task(row: &Row) -> Value {
     };
     json!({
         "id":row.id, "state":row.status.label(), "label": row.label, "wait":wait,
+        "preview":row.link.original_url,"expires":row.link.expires_at,"expired":row.link.expired(),
         "reason":row.message, "url":row.url, "original":row.original.strong_count()>0
     })
 }
@@ -118,6 +121,10 @@ impl App {
             packet["paused"] = json!(self.paused);
         }
         let current = self.web.config.as_ref();
+        if self.web.catalog_dirty || self.web.force_config {
+            packet["catalog"]=json!(self.catalog.as_deref());
+            self.web.catalog_dirty=false;
+        }
         if self.web.force_config || !current.is_some_and(|c| Arc::ptr_eq(c, &self.saved)) {
             self.web.config = Some(self.saved.clone());
             packet["config"] = json!(&*self.saved);
@@ -187,6 +194,9 @@ impl App {
             }
             "nav" => {
                 self.tab = msg["page"].as_u64().unwrap_or(0).min(5) as usize;
+                if self.tab==3 && self.valid && self.saved.provider=="imgbed" && !self.web.smoke {
+                    self.service.send(Command::Discover(false));
+                }
                 if self.tab == 5 {
                     self.web.login = macos::login_status();
                     publish(json!({"login":self.web.login}));
@@ -276,8 +286,28 @@ impl App {
                     Err(e) => publish(json!({"parseError":e.to_string()})),
                 }
             }
+            "discover" if self.valid && self.saved.provider=="imgbed" && !self.web.smoke => self.service.send(Command::Discover(true)),
+            "inspect" => {
+                let mut c=decode(&msg["config"])?;
+                crate::imgbed::normalize(&mut c);
+                ensure!(c.provider=="imgbed","仅供 imgBed 使用");
+                c.validate()?;
+                let mut plan=crate::imgbed::Plan::default();
+                if c.imgbed.policy.is_some() {
+                    let empty=crate::imgbed::Catalog::default();
+                    let catalog=if c.upload_url==self.saved.upload_url && c.credential_ref==self.saved.credential_ref && msg["replace"]!=true {
+                        self.catalog.as_deref().unwrap_or(&empty)
+                    } else {&empty};
+                    plan.params=Some(crate::imgbed::resolve(&c,catalog,&plan.month,0)?);
+                }
+                let mut url=upload::planned_endpoint(&c,&plan)?;
+                let params:config::Pairs=url.query_pairs().filter(|(k,_)| crate::imgbed::reserved(k) && k!="authCode").map(|(k,v)|(k.into_owned(),v.into_owned())).collect();
+                url.set_query(None);
+                publish(json!({"inspection":{"address":url.as_str(),"params":params,"format":c.image.format}}));
+            }
             "yaml" => {
                 let config = decode(&msg["config"])?;
+                ensure!(config.headers.is_empty() && config.request.fields.is_empty() && !config.upload_url.contains('?') && (config.provider=="imgbed" || config.request.query.is_empty()),"地址或附加参数可能含凭证，请先移至钥匙串或移除后再打开 YAML");
                 publish(json!({"yaml":serde_yaml::to_string(&config)?}));
             }
             "import" => publish(json!({"draft":config::parse(text(msg, "yaml")?)?})),
@@ -307,6 +337,7 @@ impl App {
     fn save_desktop(&mut self, msg: &Value) -> Result<()> {
         let mut c = decode(&msg["config"])?;
         c.upload_url = c.upload_url.trim().into();
+        crate::imgbed::normalize(&mut c);
         ensure!(
             c.credential_ref.is_none() || c.credential_ref == self.saved.credential_ref,
             "请通过钥匙串重新关联凭证"
@@ -325,6 +356,7 @@ impl App {
         }
         self.draft = c;
         self.save()?;
+        if self.saved.provider=="imgbed" && !self.web.smoke {self.service.send(Command::Discover(false));}
         self.web.force_config = true;
         publish(json!({"saved":true}));
         Ok(())
