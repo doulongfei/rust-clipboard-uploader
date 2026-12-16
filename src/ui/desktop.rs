@@ -58,7 +58,9 @@ pub(super) struct Desktop {
 }
 impl Desktop {
     pub fn install(&mut self) {
-        let html = CString::new(DOCUMENT).expect("invalid embedded UI");
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let page = DOCUMENT.replace("local-ui", &nonce);
+        let html = CString::new(page).expect("invalid embedded UI");
         self.installed = unsafe { rcu_web_install(html.as_ptr(), receive) };
         self.smoke = std::env::args().any(|arg| arg == "--macos-ui-test");
         if self.smoke {
@@ -102,7 +104,7 @@ fn text<'a>(msg: &'a Value, field: &str) -> Result<&'a str> {
 }
 
 impl App {
-    fn publish_desktop(&mut self) {
+    pub(super) fn publish_desktop(&mut self) {
         if !self.web.online {
             return;
         }
@@ -146,7 +148,7 @@ impl App {
         }
     }
 
-    fn dispatch_desktop(&mut self, ctx: &egui::Context) {
+    pub(super) fn dispatch_desktop(&mut self, ctx: &egui::Context) {
         for msg in INBOX.with(|q| q.take()) {
             if let Err(e) = self.desktop_action(ctx, &msg) {
                 publish(json!({"error":e.to_string()}));

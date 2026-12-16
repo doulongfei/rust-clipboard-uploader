@@ -96,7 +96,7 @@ options!(Config {
  history:History=History::default(),logging:Logging=Logging::default(),
  auto_watch:bool=false,auto_retry:bool=true,copy_to_clipboard:bool=false,notify_on_success:bool=false,
  close_to_tray:bool=true,hotkey:String=String::new(),theme_mode:String="system".into(),
- accent_color:String="blue".into(),watch_directory:Option<PathBuf> = None,
+ accent_color:String="purple".into(),watch_directory:Option<PathBuf> = None,
  confirm_http:bool=false,confirmed_legacy_host:bool=false,
 });
 pub fn dirs() -> Result<ProjectDirs> {
