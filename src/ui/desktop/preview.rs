@@ -68,7 +68,7 @@ fn serve(req: Request, client: Option<&Client>) -> Result<()> {
             data.into()
         }
         Source::Fixture => {
-            capture::encode(&image::DynamicImage::new_rgba8(12, 8), ImageFormat::Png)?.into()
+            capture::encode(&image::DynamicImage::new_rgba8(1152, 768), ImageFormat::Png)?.into()
         }
     };
     let mime = match image::guess_format(&bytes)? {

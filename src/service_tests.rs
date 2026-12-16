@@ -55,6 +55,15 @@ fn thousand_jobs_keep_original_bytes_and_target() {
 
 #[test]
 fn background_service_retries_original_when_source_changes() {
+    exercise_upload(false);
+}
+
+#[test]
+fn reparse_after_rule_change_uses_no_new_upload() {
+    exercise_upload(true);
+}
+
+fn exercise_upload(reparse: bool) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut c = fixture();
@@ -74,6 +83,9 @@ fn background_service_retries_original_when_source_changes() {
     .unwrap();
     std::fs::write(&path, &original).unwrap();
     let file = path.clone();
+    c.history.thumbnail_enabled = true;
+    let mut updated = c.clone();
+    updated.response = Some("json.result.image".into());
     let server = thread::spawn(move || {
         for code in [429, 200] {
             let (mut stream, _) = listener.accept().unwrap();
@@ -92,7 +104,11 @@ fn background_service_retries_original_when_source_changes() {
             if code == 429 {
                 std::fs::write(&file, b"replaced after original request").unwrap();
             }
-            let payload = "https://cdn.example.com/done";
+            let payload = if reparse {
+                r#"{"result":{"image":"https://cdn.example.com/done"}}"#
+            } else {
+                "https://cdn.example.com/done"
+            };
             write!(
                 stream,
                 "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
@@ -117,13 +133,24 @@ fn background_service_retries_original_when_source_changes() {
     });
     tx.send(Command::Read(Some(path))).unwrap();
     let mut waiting = false;
+    let mut reparsing = false;
     loop {
         if let Event::Rows(rows, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
             if let Some(r) = rows.first() {
                 if matches!(r.status, Status::Waiting(_)) {
                     waiting = true;
                 }
+                if r.status == Status::Unparsed {
+                    assert!(!r.status.retry());
+                    if !reparsing {
+                        reparsing = true;
+                        tx.send(Command::Apply(Arc::new(updated.clone()))).unwrap();
+                        tx.send(Command::Reparse(r.id.clone())).unwrap();
+                    }
+                    continue;
+                }
                 if !r.status.active() {
+                    assert_eq!(r.url, "https://cdn.example.com/done");
                     assert_eq!(r.status, Status::Success, "{}", r.message);
                     break;
                 }
@@ -131,11 +158,14 @@ fn background_service_retries_original_when_source_changes() {
         }
     }
     assert!(waiting);
+    assert_eq!(reparsing, reparse);
     tx.send(Command::Stop).unwrap();
     engine.join().unwrap().unwrap();
     server.join().unwrap();
     let store = Store::at(&dir.path().join("test.db")).unwrap();
-    assert_eq!(store.list(0, 5, "").unwrap().len(), 1);
+    let rows = store.list(0, 5, "").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].thumb.is_none());
 }
 
 #[test]

@@ -54,11 +54,27 @@ function previewable(t) {
   } catch { return false; }
 }
 
+const visibleImages = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const img = entry.target;
+    if (entry.isIntersecting && img.isConnected && !img.hasAttribute('src')) {
+      img.src = img.dataset.card;
+      visibleImages.unobserve(img);
+    }
+  }
+});
+
+function observeCards(root) {
+  if (visibleImages) {
+    for (const img of root.querySelectorAll('img[data-card]:not([src])')) visibleImages.observe(img);
+  }
+}
+
 function thumb(t, full = false) {
   if (previewable(t)) {
     const src = 'rcu-preview://' + (full ? 'full/' : 'card/') + encodeURIComponent(t.id) + (t.url ? '?remote' : '?task');
     return '<img draggable="false" alt="' + esc(t.name) + '" class="art" data-preview="' + esc(t.id) +
-      '" ' + (full ? 'data-act="zoom"' : 'loading="lazy"') + ' src="' + src + '">';
+      '" ' + (full ? 'data-act="zoom" src' : visibleImages ? 'data-card' : 'loading="lazy" src') + '="' + src + '">';
   }
   return fallback(t, full);
 }
@@ -73,7 +89,9 @@ function fallback(t, full) {
 document.addEventListener('error', e => {
   const img = e.target;
   if (img.dataset?.preview && img.isConnected) {
-    img.outerHTML = fallback(lookupRecord(img.dataset.preview), !!img.closest('.largepic'));
+    const full = !!img.closest('.largepic');
+    if (full) $('#zoomMode')?.remove();
+    img.outerHTML = fallback(lookupRecord(img.dataset.preview), full);
   }
 }, true);
 
@@ -81,19 +99,24 @@ document.addEventListener('error', e => {
 function renderPage(root, html) {
   const existing = new Map();
   for (const img of document.querySelectorAll('#content img[data-preview]')) {
-    if (root.contains(img)) existing.set(img.src, img);
+    if (root.contains(img)) {
+      visibleImages?.unobserve(img);
+      existing.set(img.dataset.card || img.src, img);
+    }
   }
   if (!existing.size) {
     root.innerHTML = html;
+    observeCards(root);
     return;
   }
   const template = document.createElement('template');
   template.innerHTML = html;
   for (const img of template.content.querySelectorAll('img[data-preview]')) {
-    const current = existing.get(img.src);
+    const current = existing.get(img.dataset.card || img.src);
     if (current) img.replaceWith(current);
   }
   root.replaceChildren(template.content);
+  observeCards(root);
 }
 
 function toast(txt) {
@@ -262,6 +285,7 @@ function confirmBox(title, body, ok, act, red = false) {
 }
 
 function closePop() {
+  if (visibleImages) for (const img of $$('#popup img[data-card]')) visibleImages.unobserve(img);
   $('#popup')?.remove();
 }
 
@@ -272,6 +296,7 @@ function pop(el, html, cls = '') {
   q.className = 'pop ' + cls;
   q.innerHTML = html;
   document.body.append(q);
+  observeCards(q);
   let b = el.getBoundingClientRect(),
     w = q.offsetWidth,
     h = q.offsetHeight;
@@ -496,11 +521,16 @@ function receivePacket(p) {
   if (p.smoke) smokeTest();
   if (checkingParser && (p.parsed || p.parseError || p.error)) {
     checkingParser=false;
-    const probe = new Image();
-    probe.onload = () => send('smoke', {ok:p.parsed==='https://img.example.com/file/alpine.png' &&
-      probe.naturalWidth === 12 && probe.naturalHeight === 8, detail:'Parser and native preview'});
-    probe.onerror = () => send('smoke', {ok:false, detail:'Native image scheme'});
-    probe.src = 'rcu-preview://full/fixture';
+    const probe = (kind, w, h) => new Promise(resolve => {
+      const image = new Image();
+      image.onload = () => resolve(image.naturalWidth === w && image.naturalHeight === h);
+      image.onerror = () => resolve(false);
+      image.src = 'rcu-preview://' + kind + '/fixture';
+    });
+    Promise.all([probe('card', 768, 512), probe('full', 1152, 768)]).then(([card, full]) => {
+      send('smoke', {ok:p.parsed==='https://img.example.com/file/alpine.png' && card && full,
+        detail:'Parser and native preview, card=' + card + ', full=' + full});
+    });
   }
 }
 window.receive = receivePacket;
@@ -613,7 +643,14 @@ function handle(act, el) {
       break;
     case 'format':
       copymode = options.format[+j];
-      preview(t);
+      if (t?.url) {
+        $('#formatted').value = fmt(t.url, copymode);
+        for (const button of $$('#dialog .segment button')) {
+          const selected = button.dataset.act === act;
+          button.classList.toggle('sel', selected);
+          button.setAttribute('aria-pressed', String(selected));
+        }
+      }
       break;
     case 'copy':
     case 'copyfmt':
@@ -909,7 +946,17 @@ function smokeTest() {
     }
     go(3, false);
     handle('provider:imgBed');
-    if (!$('[data-bind="folder"]')) throw Error('imgBed');
+    if (!$('[data-bind="folder"]') || !$('[data-bind="channel"]')) throw Error('imgBed');
+    const old = clone(draft);
+    draft.key = false;
+    draft.address = 'https://img.example.com/upload?uploadFolder=demo&uploadChannel=telegram&serverCompress=true&autoRetry=false';
+    extractBed();
+    handle('toggle:compress');
+    const bed = configuration();
+    if (bed.upload_url !== 'https://img.example.com/upload' || bed.imgbed.upload_channel !== 'telegram' ||
+      bed.imgbed.upload_folder !== 'demo' || bed.request.query.serverCompress !== 'false' ||
+      bed.request.query.autoRetry !== 'false') throw Error('imgBed parameter import');
+    draft = old;
     handle('provider:通用 HTTP');
     handle('set:response:1');
     if (!$('[data-bind="path"]') || configuration().provider !== 'custom_http') throw Error('HTTP');

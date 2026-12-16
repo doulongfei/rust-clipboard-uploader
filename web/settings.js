@@ -98,7 +98,7 @@ function bedQuery(d, before, c) {
     ['namingPolicy',d.aiNaming ? 'auto' : '',d.aiNaming !== before.aiNaming,d.aiNaming]
   ]) {
     if (p?.has(k)) {
-      if (changed && p.get(k) !== value || d.address !== c.upload_url) throw Error('请先从地址提取参数，再修改专用设置');
+      if ((changed && p.get(k) !== value) || d.address !== c.upload_url) throw Error('请先从地址提取参数，再修改专用设置');
       if (k in old) result[k] = old[k];
     } else if (needed || (k in old && value)) result[k] = value;
   }
@@ -143,6 +143,10 @@ function providers() {
 }
 
 function targetNotice() {
+  const params = bedParams(draft.address);
+  if (draft.provider === 'imgBed' && bedKeys.some(key => params?.has(key))) {
+    return notice('地址中已有图床参数。点击「提取参数」可将它们移入表单，并将授权码改由钥匙串管理。', 'warn');
+  }
   return (draft.address !== cfg.address || !valid) && draft.address ? notice('保存前请确认新地址和所有附加参数，旧凭证不会自动带入。' +
       (/^http:/i.test(draft.address) ? '该接口使用未加密的 HTTP。' : ''), 'warn') : '';
 }
@@ -273,6 +277,9 @@ function configuration() {
     c = clone(baseConfig),
     bed = d.provider === 'imgBed';
   const before = form(c);
+  if (bed && d.address.trim() !== c.upload_url && bedParams(d.address)?.has('authCode')) {
+    throw Error('请点击「提取参数」，将地址中的授权码改由钥匙串管理');
+  }
   c.provider = bed ? 'imgbed' : 'custom_http';
   c.upload_url = d.address.trim();
   c.method = bed ? 'POST' : d.method;
@@ -338,7 +345,6 @@ function configuration() {
   c.upload.concurrency = d.concurrency;
   Object.assign(c.history, {
     enabled: d.history,
-
     retention_days: d.retention,
     page_size: d.pageSize
   });
