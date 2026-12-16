@@ -32,6 +32,7 @@ rusqlite = { version = "0.31", features = ["bundled", "backup"] }
 chrono = { version = "0.4", features = ["serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.2"
 security-framework = "3"
 objc2-app-kit = { version = "0.2.2", features = ["NSPasteboard"] }
 objc2-foundation = "0.2.2"
