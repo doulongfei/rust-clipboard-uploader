@@ -308,6 +308,7 @@ impl Tray {
         m.append(&pause).ok()?;
         m.append(&recent).ok()?;
         for (id, label) in [
+            ("url", "复制最近链接"),
             ("md", "复制最近 Markdown"),
             ("history", "查看历史"),
             ("settings", "设置"),
@@ -476,7 +477,7 @@ fn main() {
         viewport: egui::ViewportBuilder::default()
             .with_visible(!has_tray || !macos::is_bundle())
             .with_active(false)
-            .with_inner_size([900.0, 820.0])
+            .with_inner_size([1140.0, 800.0])
             .with_min_inner_size([720.0, 620.0])
             .with_title("剪贴板上传工具"),
         ..Default::default()
@@ -484,7 +485,7 @@ fn main() {
     #[cfg(not(target_os = "macos"))]
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 820.0])
+            .with_inner_size([1140.0, 800.0])
             .with_min_inner_size([720.0, 620.0])
             .with_title("剪贴板上传工具"),
         ..Default::default()

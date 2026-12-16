@@ -73,6 +73,8 @@ impl Status {
 }
 #[derive(Clone)]
 pub struct Row {
+    #[cfg(target_os = "macos")]
+    pub thumb: Option<Arc<[u8]>>,
     pub id: String,
     pub status: Status,
     pub label: String,
@@ -83,7 +85,7 @@ pub enum Event {
     Rows(Vec<Row>, bool),
     Notice(String),
     Refresh,
-    History(u64, Vec<Record>, Vec<String>),
+    History(u64, Vec<Record>, Vec<Record>),
     Stopped(String),
 }
 struct Job {
@@ -109,6 +111,8 @@ impl Job {
         );
         Self {
             row: Row {
+                #[cfg(target_os = "macos")]
+                thumb: s.thumb.as_deref().map(Arc::from),
                 id,
                 status: Status::Queued,
                 label,
@@ -498,7 +502,6 @@ fn run(
                                 list,
                                 top.into_iter()
                                     .filter(|r| upload::safe_link(&r.url))
-                                    .map(|r| r.url)
                                     .collect(),
                             )),
                             Err(_) => tell(Event::Notice("历史读取失败".into())),

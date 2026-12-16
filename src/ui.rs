@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod desktop;
 use crate::{
     capture,
     config::{self, Config},
@@ -15,6 +17,8 @@ use std::{
 };
 
 pub struct App {
+    #[cfg(target_os = "macos")]
+    web: desktop::Desktop,
     saved: Arc<Config>,
     draft: Config,
     valid: bool,
@@ -151,6 +155,8 @@ impl App {
         }
 
         let mut app = Self {
+            #[cfg(target_os = "macos")]
+            web: desktop::Desktop::default(),
             service: Service::start(saved.clone(), ctx.clone()),
             events: crate::events(ctx),
             tray,
@@ -276,6 +282,10 @@ impl App {
                 Event::Rows(rows, p) => {
                     self.ready = true;
                     self.rows = rows;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.web.rows = true;
+                    }
                     self.paused = p
                 }
                 Event::Notice(msg) => self.notice = msg,
@@ -284,7 +294,12 @@ impl App {
                     if seq == self.history_seq {
                         self.textures.clear();
                         self.history = rows;
-                        self.latest = links;
+                        self.latest = links.iter().map(|r| r.url.clone()).collect();
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.web.recent = links;
+                            self.web.history = true;
+                        }
                     }
                 }
                 Event::Stopped(e) => {
@@ -310,11 +325,15 @@ impl App {
                     } else if id == "settings" {
                         self.tab = 3
                     }
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.web.navigate = Some(self.tab);
+                    }
                     crate::show_main_window(ctx);
                 }
-                "md" => {
+                "md" | "url" => {
                     if let Some(url) = self.latest.first().cloned() {
-                        self.copy(&url, "markdown")
+                        self.copy(&url, if id == "md" { "markdown" } else { "url" })
                     }
                 }
                 _ => {
@@ -933,8 +952,16 @@ impl eframe::App for App {
                 crate::macos::finish_first_frame();
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.first {
+            self.web.install();
+        }
         self.first = false;
         self.run_events(ctx);
+        #[cfg(target_os = "macos")]
+        if self.web.installed {
+            self.dispatch_desktop(ctx);
+        }
         if self.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -955,6 +982,11 @@ impl eframe::App for App {
                 self.valid && !self.stopped,
                 self.latest.clone(),
             );
+        }
+        #[cfg(target_os = "macos")]
+        if self.web.installed {
+            self.publish_desktop();
+            return;
         }
         if self.valid {
             for f in ctx.input(|i| i.raw.dropped_files.clone()) {

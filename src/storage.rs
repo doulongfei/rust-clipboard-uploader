@@ -15,6 +15,8 @@ pub struct Record {
     pub thumb: Option<Vec<u8>>,
     pub source: String,
     pub src: String,
+    #[cfg(target_os = "macos")]
+    pub dimensions: (i64, i64),
 }
 pub struct Store(pub Connection);
 pub struct Restored {
@@ -68,7 +70,7 @@ impl Store {
         Ok(Self(db))
     }
     pub fn list(&self, offset: usize, limit: usize, search: &str) -> Result<Vec<Record>> {
-        let mut q=self.0.prepare("SELECT h.id,h.url,h.uploaded_at,m.thumb,coalesce(m.source,''),h.src FROM history h LEFT JOIN metadata m ON h.id=m.history_id WHERE instr(lower(h.url||' '||h.uploaded_at),lower(?1))>0 ORDER BY h.id DESC LIMIT ?2 OFFSET ?3")?;
+        let mut q=self.0.prepare("SELECT h.id,h.url,h.uploaded_at,m.thumb,coalesce(m.source,''),h.src,coalesce(m.width,0),coalesce(m.height,0) FROM history h LEFT JOIN metadata m ON h.id=m.history_id WHERE instr(lower(h.url||' '||h.uploaded_at),lower(?1))>0 ORDER BY h.id DESC LIMIT ?2 OFFSET ?3")?;
         let rows = q.query_map(params![search, limit, offset], |r| {
             Ok(Record {
                 id: r.get(0)?,
@@ -77,6 +79,8 @@ impl Store {
                 thumb: r.get(3)?,
                 source: r.get(4)?,
                 src: r.get(5)?,
+                #[cfg(target_os = "macos")]
+                dimensions: (r.get(6)?, r.get(7)?),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

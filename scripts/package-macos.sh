@@ -15,6 +15,17 @@ esac
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
 binary="target/$target/release/rust-clipboard-uploader"
 [[ -x "$binary" ]] || { echo "Build $target first" >&2; exit 1; }
+# Exercise the shipped UI on both architectures, before signing or publishing.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    python3 - "$binary" <<'PYTEST'
+import subprocess, sys
+result = subprocess.run([sys.argv[1], '--macos-ui-test'], timeout=45, check=True,
+                        stdout=subprocess.PIPE, text=True)
+print(result.stdout)
+if 'WebKit navigation, forms and rendering passed' not in result.stdout:
+    sys.exit('Embedded macOS window did not complete its checks')
+PYTEST
+fi
 mkdir -p dist
 work=$(mktemp -d "${TMPDIR:-/tmp}/rcu-package.XXXXXX")
 smoke_app=
