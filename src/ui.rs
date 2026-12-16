@@ -540,10 +540,11 @@ impl App {
                             [img.width() as usize, img.height() as usize],
                             &rgba,
                         );
-                        entry.insert(
-                            ui.ctx()
-                                .load_texture(id.to_string(), color, Default::default()),
-                        );
+                        entry.insert(ui.ctx().load_texture(
+                            id.to_string(),
+                            color,
+                            Default::default(),
+                        ));
                     }
                 }
             }
