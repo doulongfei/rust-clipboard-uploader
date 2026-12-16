@@ -1,14 +1,17 @@
-## macOS 安装与自启动
+## Rust Clipboard Uploader 1.5.0 · macOS 13+
 
-- 修复上传成功通知导致 macOS 主事件循环重入并退出的问题。
-- 新增 Apple Silicon（arm64）和 Intel（x86_64）的 DMG 安装包，要求 macOS 13 或更新版本。
-- 打开 DMG，将 RustClipboardUploader.app 拖到“应用程序”，然后从“应用程序”打开。
-- 设置 → 配置 → “登录时自动启动”：通过系统登录项启用，登录后常驻菜单栏。
-- 关闭窗口继续后台运行，重新打开应用恢复已有窗口；阻止重复实例和重复监听。
-- 保留原有配置与 SQLite 历史记录；后台日志位于 `~/Library/Logs/RustClipboardUploader/`。
-- Windows / Linux 保留原有二进制发行方式。
+- Apple Silicon（M1 / M2 / M3 / M4 及后续机型）下载 arm64.dmg。Intel Mac 下载 x86_64.dmg。本次只发布 Mac 安装包。
+- 图床地址由用户填写。首次启动不上传，旧版 0x0.st 地址需再次确认。开启监听后，所有可读取的剪贴板图片都会上传，包括普通复制图片。
+- 新增 imgBed 预设、通用 HTTP 表单 / 二进制 / JSON Base64、嵌套 JSON 路径与业务条件、离线解析预览、钥匙串凭证。
+- 后台队列固定原图和目标，限流按需重试。结果未知时先核对远端。默认智能复制保护新内容。
+- 支持暂停、拖放、可选目录监听、无损 WebP、本地历史检索与分页。磁盘缓存和缩略图默认关闭。
 
-### 签名说明
+### 安装与验证
 
-以下是本次构建的实际签名状态。Ad-hoc 表示没有 Developer ID 公证：首次打开时 macOS 可能阻止运行。确认下载来自本仓库后，可到“系统设置 → 隐私与安全性”选择“仍要打开”。不要关闭系统 Gatekeeper。
+先退出旧版，将 RustClipboardUploader.app 拖入“应用程序”，推出 DMG 后启动。保留原配置和历史目录。初次升级建议备份 config.yaml 与 history.db。登录项请在“应用程序”中设置。
 
+先在设置页保存地址并用测试图验证，再按需开启自动监听。通过随附的 .sha256 文件校验下载。完整说明见 [README](https://github.com/doulongfei/rust-clipboard-uploader#readme)。
+
+### 签名与公证
+
+以下是本次流水线记录的签名状态。Ad-hoc 构建没有通过 Apple 公证。如首次打开被阻止，请核实下载来源和校验值后，前往“系统设置 → 隐私与安全性”处理，不要关闭 Gatekeeper。

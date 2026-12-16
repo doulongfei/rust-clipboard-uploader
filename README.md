@@ -1,276 +1,119 @@
-# rust-clipboard-uploader
+# Rust Clipboard Uploader
 
-一个面向日常截图工作流的跨平台 GUI 工具：从系统剪贴板读取图片，上传到图床或自定义接口，并立即拿到可复制的链接。
+用 Rust 编写的剪贴板图片上传助手。配置自己的 HTTP 图床后，可通过菜单栏、快捷键、拖放或自动监听上传图片，并复制 URL、Markdown、HTML 或 BBCode。
 
-项目基于 Rust + `eframe/egui` 构建，支持 Windows、macOS、Linux，适合需要频繁截图、上传、回贴链接的场景。
+**[下载最新 Mac 安装包](https://github.com/doulongfei/rust-clipboard-uploader/releases/latest)** · [配套图床 imgBed](https://github.com/doulongfei/imgBed) · [架构与配置示例](docs/architecture.md)
 
-## 功能概览
+## 安装与升级
 
-- 从系统剪贴板读取图片并上传，兼容常见截图工具产出的剪贴板图像
-- 支持 `POST` / `PUT`、`multipart/form-data`、自定义上传字段名、自定义请求头
-- 支持响应解析规则：
-  - `text`
-  - `json.url`
-  - `json.data.link`
-  - `[0].url`
-- 上传成功后可自动复制链接到剪贴板
-- 支持系统通知
-- 支持自动监听剪贴板，新截图可直接触发上传
-- 支持全局快捷键触发上传
-- 支持失败自动重试：
-  - 仅针对网络错误、`429`、`5xx`
-  - 最多自动重试 2 次
-- 内置任务列表和 SQLite 历史记录
-- 多 Tab 界面：
-  - `概览`
-  - `上传`
-  - `活动`
-  - `设置`
-- 支持 `跟随系统 / 浅色 / 深色` 主题模式和 5 组主题色
-- 支持托盘/菜单栏常驻：
-  - macOS 上有托盘时会以菜单栏后台应用方式运行
-  - Windows / Linux 关闭窗口后可隐藏到托盘
+1. 需要 macOS 13 或更新版本。在“关于本机”中查看芯片。Apple Silicon（M 系列）选择 `macos-arm64.dmg`，Intel 选择 `macos-x86_64.dmg`。本版只发布这两种 Mac 安装包。
+2. 可下载对应 `.sha256` 到同一目录，并运行 `shasum -a 256 -c <校验文件名>`。升级前先从菜单栏退出旧版并备份配置和历史。
+3. 打开 DMG，将 `RustClipboardUploader.app` 拖入“应用程序”，推出 DMG，再从“应用程序”启动。重复启动会恢复已有窗口。
+4. 在设置中选择图床、填写地址并保存。按需启用登录项，若 macOS 提示，前往系统设置批准。登录后仅常驻菜单栏，关闭窗口默认继续运行。
+5. 发布页会注明实际签名和公证状态。Ad-hoc 签名未通过 Apple 公证。如系统拦截，先核对来源与校验值，再到“隐私与安全性”处理。无需关闭 Gatekeeper。
 
-## 快速开始
+## 首次使用
 
-### 从 Release 下载
+新安装的地址为空，自动监听、自动复制和磁盘缓存均关闭。示例地址仅供替换。若地址为空、配置损坏或旧版默认站点尚未确认，上传入口暂停。
 
-前往 [Releases](../../releases) 下载对应平台的二进制文件：
+- **先验证接口**。在“设置”里粘贴返回样例，可按当前草稿离线解析。保存后，点击“上传 16×16 测试图”会向已保存的目标发送一张本地生成的测试图片。它会在远端创建文件。
+- **手动上传**。复制一张图片，点击“上传剪贴板”，或拖入 PNG、JPEG、TIFF、WebP 文件。全局快捷键可设为 `cmd+shift+u`，保存后重启生效。
+- **自动监听**。开启后，截图和普通复制图片都会发往已保存的目标。macOS 截图快捷键加 Control 可直接复制到剪贴板。仅保存到文件的截图可配置专用目录，监听开启后会上传该目录顶层新增或修改的图片。请勿填写包含其他私人图片的目录。
+- **暂停与恢复**。菜单栏支持暂停 5、15、60 分钟或直到手动恢复。恢复时以当前内容为基线，不补传暂停期间的剪贴板内容。被冻结的排队任务在“上传队列”中手动继续。已发送的请求可能已经到达服务器。
+- **复制链接**。智能模式仅在任务仍为最新且剪贴板版本未变化时写回。强制模式可能覆盖后来复制的内容。也可从历史和菜单栏手动复制。
+- **监听边界**。macOS 定时检查 `NSPasteboard.changeCount`，只在版本变化后读取图片。极快连续复制时，已被覆盖的中间图片可能无法获取。需要保存每次截图时建议使用专用目录。
 
-- `rust-clipboard-uploader-linux`
-- `RustClipboardUploader-<版本>-macos-arm64.dmg`（Apple Silicon）
-- `RustClipboardUploader-<版本>-macos-x86_64.dmg`（Intel）
-- `rust-clipboard-uploader-windows.exe`
+## 配套图床
 
-Windows / Linux 下载后运行对应二进制。macOS 要求 **13.0 或更新版本**：
+推荐搭配 [doulongfei/imgBed](https://github.com/doulongfei/imgBed) 与 [imgFront](https://github.com/doulongfei/imgFront)。客户端只负责提交图片和解析结果，命名、存储及 AI 处理由图床完成。
 
-1. 打开对应芯片架构的 DMG。
-2. 将 `RustClipboardUploader.app` 拖到“应用程序”，推出磁盘映像。
-3. 从“应用程序”或 Spotlight 打开，无需终端。
-4. 在 **设置 → 配置 → 登录时自动启动** 中启用登录项。
-
-登录自启动后仅常驻菜单栏；再次打开应用或点击菜单栏“显示窗口”会恢复已有窗口。关闭窗口继续后台运行，菜单栏“退出”才结束进程。重复启动不会创建多个剪贴板监听实例。
-
-开关读取 macOS 实际登录项状态。在系统设置中禁用后，应用不会自行重新注册；需要批准时，可从应用跳转到系统登录项设置。不要从 DMG 内启用自启动。
-
-每次 Release 会列出实际签名与公证状态。未配置开发者证书的构建使用 ad-hoc 签名，**不代表通过 Apple 公证**。如果首次打开被系统阻止，在确认下载来自本仓库后，可前往“系统设置 → 隐私与安全性 → 仍要打开”；无需关闭 Gatekeeper。
-
-升级时先退出旧版本，再将新应用覆盖到“应用程序”。旧的 `config.yaml` 和 `history.db` 目录保持不变。卸载前关闭“登录时自动启动”，退出应用后将 `.app` 移到废纸篓。后台错误日志保存在 `~/Library/Logs/RustClipboardUploader/app.log`。
-
-### 从源码运行
-
-1. 安装稳定版 Rust 工具链
-
-```bash
-curl https://sh.rustup.rs -sSf | sh
-source ~/.cargo/env
-```
-
-2. 克隆项目
-
-```bash
-git clone https://github.com/doulongfei/rust-clipboard-uploader.git
-cd rust-clipboard-uploader
-```
-
-3. 检查编译
-
-```bash
-cargo check
-```
-
-4. 运行调试版
-
-```bash
-cargo run
-```
-
-5. 构建 Release
-
-```bash
-cargo build --release
-```
-
-### Linux 构建依赖
-
-首次在 Linux 上构建前，请先安装系统依赖：
-
-```bash
-sudo apt-get install -y \
-  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-  libxcb-icccm4-dev libxcb-image0-dev libxcb-keysyms1-dev \
-  libxcb-randr0-dev libxcb-xtest0-dev libxcb-glx0-dev \
-  libxkbcommon-dev libxkbcommon-x11-dev \
-  libwayland-dev libwayland-egl-backend-dev \
-  libssl-dev libgtk-3-dev \
-  libegl1-mesa-dev libgles2-mesa-dev \
-  libxdo-dev
-```
-
-如果需要强制指定图形后端：
-
-```bash
-WINIT_UNIX_BACKEND=wayland cargo run
-WINIT_UNIX_BACKEND=x11 cargo run
-```
-
-## 使用方式
-
-### 手动上传
-
-1. 使用系统截图工具完成截图，确保图片已经进入剪贴板
-2. 打开应用，进入 `上传` 页
-3. 点击上传按钮，或使用托盘菜单的上传动作
-4. 上传成功后在 `活动` / `历史` 中查看结果
-
-### 自动监听
-
-开启 `自动监听剪贴板` 后，程序会轮询剪贴板变化。检测到新的截图图像时，会自动创建上传任务。
-
-### 全局快捷键
-
-在设置中填入快捷键字符串，例如：
-
-- `ctrl+shift+u`
-- `cmd+shift+u`
-
-保存后重启应用生效。留空表示不注册全局快捷键。
-
-### 托盘 / 菜单栏
-
-- macOS：托盘可用时会以菜单栏应用方式运行，关闭窗口后继续在后台工作
-- Windows / Linux：可关闭窗口隐藏到托盘，之后从托盘菜单恢复窗口
-
-## 配置
-
-首次运行时会自动创建配置文件 `config.yaml`。
-
-### 配置文件位置
-
-| 平台 | 路径 |
-| --- | --- |
-| macOS | `~/Library/Application Support/com.example.RustClipboardUploader/config.yaml` |
-| Linux | `~/.config/RustClipboardUploader/config.yaml` |
-| Windows | `%APPDATA%\example\RustClipboardUploader\config\config.yaml` |
-
-历史记录数据库会自动保存在应用数据目录下的 `history.db` 中。
-
-### 完整配置示例
+选择 **imgBed**，填写完整的 `https://你的域名/upload`。建议使用仅有上传权限的 API Token，在钥匙串输入框只填 Token，默认自动添加 Bearer 前缀。按需指定上传目录、渠道、年月分类和优先公开域名。支持对象及数组两种返回格式，识别 `url`、`src`、`publicUrl` 和 `expiresAt`。不需要 Token 时可留空。
 
 ```yaml
-upload_url: "https://0x0.st"
-method: "POST"
-file_field: "file"
-headers:
-  Authorization: "Bearer YOUR_TOKEN"
-response: "text"
-copy_to_clipboard: true
+config_version: 2
+provider: imgbed
+upload_url: "https://img.example.com/upload"
+imgbed:
+  upload_folder: screenshots
+  auto_date_folder: true
+  prefer_public_url: true
 auto_watch: false
-auto_retry: true
-notify_on_success: true
-close_to_tray: true
-theme_mode: "system"
-accent_color: "blue"
-hotkey: "ctrl+shift+u"
+copy_to_clipboard: true
 ```
 
-### 配置字段说明
+## 自定义 HTTP 接口
 
-| 字段 | 说明 |
+在“设置 → 通用 HTTP”选择 POST 或 PUT。请求体可选 multipart 表单、原始图片或 JSON Base64。可设置文件字段、请求头、查询参数和附加表单。高级 YAML 可编辑完整草稿，包括 JSON 模板与多字段映射。保存后配置才生效，不跟随 HTTP 重定向。
+
+| 服务端返回 | 简单解析规则 |
 | --- | --- |
-| `upload_url` | 上传接口地址 |
-| `method` | 请求方法，支持 `POST` / `PUT` |
-| `file_field` | multipart 表单中的文件字段名 |
-| `headers` | 自定义请求头，适合 Bearer Token 或其他鉴权场景 |
-| `response` | 响应解析规则，决定如何从服务端响应中取出链接 |
-| `copy_to_clipboard` | 上传成功后是否自动复制链接 |
-| `auto_watch` | 是否自动监听剪贴板中的新截图 |
-| `auto_retry` | 是否在可重试错误时自动重试 |
-| `notify_on_success` | 是否在上传成功后显示系统通知 |
-| `close_to_tray` | 关闭窗口时是否继续后台运行 |
-| `theme_mode` | `system` / `light` / `dark` |
-| `accent_color` | `blue` / `green` / `orange` / `pink` / `purple` |
-| `hotkey` | 全局快捷键字符串，留空则不注册 |
+| 纯文本图片链接 | `text` |
+| `{"url":"https://cdn.example.com/a.png"}` | `json.url` |
+| `{"data":{"link":"https://cdn.example.com/a.png"}}` | `json.data.link` |
+| `[{"url":"https://cdn.example.com/a.png"}]` | `[0].url` |
+| `{"data":[{"url":"https://cdn.example.com/a.png"}]}` | `json.data[0].url` |
 
-### 响应解析示例
+### 高级映射
 
-| 配置值 | 说明 |
-| --- | --- |
-| `text` | 将整个响应正文当作链接 |
-| `json.url` | 读取 JSON 对象中的 `url` 字段 |
-| `json.data.url` | 读取嵌套字段 |
-| `[0].url` | 读取 JSON 数组第一个元素的 `url` 字段 |
-
-示例：
+`response` 与 `response_map` 二选一。高级映射使用 JSON Pointer。下面的接口要求数字 `code` 等于 `0`，优先取 CDN 地址，缺失时使用普通地址。
 
 ```yaml
-response: "json.data.url"
+config_version: 2
+provider: custom_http
+upload_url: "https://api.example.com/images"
+method: POST
+file_field: image
+request:
+  body: multipart
+  query:
+    format: json
+  fields:
+    album: notes
+response_map:
+  format: json
+  success:
+    path: /code
+    equals: 0
+  url_paths:
+    - /data/files/0/cdn_url
+    - /data/files/0/url
+  error_message: /message
 ```
 
-如果服务端返回：
+可用以下内容在设置页进行离线测试，预期为 `https://cdn.example.com/a.png`。
 
 ```json
-{"data":{"url":"https://img.example.com/abc.png"}}
+{"code":0,"data":{"files":[{"url":"https://cdn.example.com/a.png"}]}}
 ```
 
-程序会提取出：
+相对路径需要配置 `response_map.base_url`。非法链接、HTML、空结果和业务错误不会写回剪贴板。更多请求体和映射见[接口契约](docs/architecture.md#通用上传接口)。
 
-```text
-https://img.example.com/abc.png
-```
+## 可靠性与数据管理
 
-## 失败重试策略
+- 默认并发 2，最多 4。队列默认最多容纳 32 份未释放快照，原图缓存预算 128 MiB，单张编码后图片默认上限 32 MiB。解码、编码和发送会占用额外内存。
+- 连接失败和 HTTP 429 默认最多自动重试两次，间隔 2 秒和 5 秒，优先遵循可用的 Retry-After。5xx、发送后断连和不确定响应需核对图床后再手动重试。重试固定原图和上传配置，过期后不能用当前剪贴板代替。
+- 默认只在内存保留原图，失败后约 10 分钟释放。可选磁盘模式会将未完成的图片写入本地 SQLite，重启后需手动确认恢复。队列缓存和历史缩略图均未进行应用层加密。成功后清除原图缓存。删除本地历史不会删除图床文件。
+- 切换目标前检查自定义 Header、查询参数与凭证。钥匙串引用不包含 Token。旧 YAML 中的明文 Header 保持兼容，填入新的钥匙串 Token 并保存可替代对应明文鉴权头。不要分享含凭证的配置或日志。
+- 旧版配置路径保持不变。未知版本或无法解析的配置不会自动覆盖。数据库升级保留原历史表，并在旧数据库旁创建迁移备份。
 
-自动重试只对临时性失败生效：
+| macOS 文件 | 路径 |
+| --- | --- |
+| 配置 | `~/Library/Application Support/com.example.RustClipboardUploader/config.yaml` |
+| 历史与可选缓存 | `~/Library/Application Support/com.example.RustClipboardUploader/history.db` |
+| 日志 | `~/Library/Logs/RustClipboardUploader/app.log` |
 
-- 请求发送失败
-- HTTP `429`
-- HTTP `5xx`
+## 开发与 CI
 
-当前策略：
-
-- 最多自动重试 2 次
-- 第 1 次等待 2 秒
-- 第 2 次等待 5 秒
-
-配置错误、解析错误、普通 `4xx` 响应不会自动重试，但仍然可以在任务列表里手动重试。
-
-## 界面结构
-
-### 顶部主导航
-
-- `概览`：运行状态、任务统计、开关摘要
-- `上传`：手动上传入口和最近状态
-- `活动`：进行中的任务、失败任务、上传历史
-- `设置`：配置与外观
-
-### 设置页
-
-设置页拆分为两个子页：
-
-- `配置`
-- `外观`
-
-其中外观页支持系统主题联动和主题色切换。
-
-## 开发说明
-
-当前项目的主要业务逻辑集中在单文件 [`src/main.rs`](src/main.rs) 中，适合快速迭代，但也意味着修改前最好先通读相关状态流：
-
-- UI 状态：`AppState`
-- 配置结构：`Config`
-- 任务状态：`TaskStatus`
-- 任务记录：`UploadTask`
-- 后台事件：`AppEvent`
-
-常用开发命令：
+使用稳定版 Rust 和 Xcode Command Line Tools。
 
 ```bash
-source ~/.cargo/env
-cargo fmt
-cargo check
-cargo run
+cargo fmt --check
+cargo check --locked
+cargo test --locked
+cargo run --locked
 ```
+
+`src/main.rs` 管理启动与菜单栏，`src/ui.rs` 负责界面，`src/service.rs` 调度队列和重试，`src/capture.rs` 处理图片采集，`src/upload.rs` 负责 HTTP 与解析，`src/config.rs` 管理配置和钥匙串，`src/storage.rs` 负责本地数据。接口测试在回环地址运行，不需要生产凭证。
 
 ## CI / Release
 
@@ -278,7 +121,7 @@ cargo run
 
 触发方式：
 
-- 推送主分支：执行完整构建；如果 `Cargo.toml` 版本对应的 tag 尚不存在，全部检查通过后自动创建 tag 和 Release。
+- 推送主分支：仅构建 macOS 两种架构；如果 `Cargo.toml` 版本对应的 tag 尚不存在，全部检查通过后自动创建 tag 和 Release。
 - 推送 `v*` tag：版本必须与 `Cargo.toml` 一致，构建后发布。
 - 手动触发 `workflow_dispatch`：默认仅构建，勾选 `release` 才发布。
 

@@ -99,7 +99,7 @@ pub fn show_error(message: &str) {
     }
 }
 
-pub fn init_logging() -> Result<()> {
+pub fn init_logging(cfg: &crate::config::Logging) -> Result<()> {
     let dir = directories::BaseDirs::new()
         .context("无法确定用户目录")?
         .home_dir()
@@ -107,10 +107,24 @@ pub fn init_logging() -> Result<()> {
     fs::create_dir_all(&dir)?;
     let path = dir.join("app.log");
     if fs::metadata(&path)
-        .map(|m| m.len() > 5 * 1024 * 1024)
+        .map(|m| m.len() > cfg.max_file_size_mb.clamp(1, 100) * 1024 * 1024)
         .unwrap_or(false)
     {
-        fs::rename(&path, dir.join("app.previous.log"))?;
+        let count = cfg.max_files.clamp(1, 10);
+        if count == 1 {
+            fs::remove_file(&path)?;
+        } else {
+            for i in (1..count).rev() {
+                let old = if i == 1 {
+                    path.clone()
+                } else {
+                    dir.join(format!("app.{}.log", i - 1))
+                };
+                if old.exists() {
+                    fs::rename(old, dir.join(format!("app.{i}.log")))?;
+                }
+            }
+        }
     }
     let log = OpenOptions::new()
         .create(true)

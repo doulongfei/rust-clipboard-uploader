@@ -1,28 +1,39 @@
 [package]
 name = "rust-clipboard-uploader"
-version = "1.0.8"
+version = "1.5.0"
 edition = "2021"
 description = "从剪贴板读取图片并上传到图床的 GUI 工具"
 license = "MIT"
 
 [dependencies]
+blake3 = "1"
+base64 = "0.22"
+crossbeam-channel = "0.5"
+uuid = { version = "1", features = ["v4"] }
+notify = "8"
+tempfile = "3"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+thiserror = "2"
 eframe = { version = "0.29", default-features = true }
 egui = "0.29"
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
 serde_json = "1.0"
-reqwest = { version = "0.12", features = ["blocking", "multipart"] }
+reqwest = { version = "0.12", features = ["blocking", "multipart", "json"] }
 directories = "5.0"
 anyhow = "1.0"
 arboard = "3.4"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff"] }
 global-hotkey = "0.6"
 tray-icon = "0.19"
 notify-rust = { version = "4", features = ["preview-macos-un"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.31", features = ["bundled", "backup"] }
 chrono = { version = "0.4", features = ["serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.2"
+security-framework = "3"
 objc2-app-kit = { version = "0.2.2", features = ["NSPasteboard"] }
 objc2-foundation = "0.2.2"
 winit = "0.30.12"
