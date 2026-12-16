@@ -2,7 +2,7 @@ name: CI / Release
 
 on:
   push:
-    branches: [master]
+    branches: [master, refactor/mac-upload-service]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -58,22 +58,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            artifact: rust-clipboard-uploader-linux
-            target: x86_64-unknown-linux-gnu
-            release_name: rust-clipboard-uploader-linux
-            extension: ''
-          - os: macos-14
+          - os: macos-15
             artifact: rust-clipboard-uploader-macos-arm64
             target: aarch64-apple-darwin
           - os: macos-15-intel
             artifact: rust-clipboard-uploader-macos-x86_64
             target: x86_64-apple-darwin
-          - os: windows-latest
-            artifact: rust-clipboard-uploader-windows
-            target: x86_64-pc-windows-msvc
-            release_name: rust-clipboard-uploader-windows.exe
-            extension: .exe
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       RUSTFLAGS: -D warnings
@@ -83,17 +73,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
           components: rustfmt
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxcb-icccm4-dev libxcb-image0-dev libxcb-keysyms1-dev \
-            libxcb-randr0-dev libxcb-xtest0-dev libxcb-glx0-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libwayland-egl-backend-dev \
-            libssl-dev libgtk-3-dev libegl1-mesa-dev libgles2-mesa-dev libxdo-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -108,10 +87,13 @@ jobs:
             native/macos.m native/macos_test.m -framework AppKit -framework ServiceManagement \
             -o "$RUNNER_TEMP/macos-launch-test"
           "$RUNNER_TEMP/macos-launch-test"
+      - name: Run Rust tests
+        run: cargo test --locked --target ${{ matrix.target }}
       - name: Build
+        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Configure optional Developer ID signing
-        if: runner.os == 'macOS'
+        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -146,7 +128,7 @@ jobs:
             echo "MACOS_NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           fi
       - name: Package macOS DMG
-        if: runner.os == 'macOS'
+        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         env:
           MACOS_TEST_LOGIN_ITEM: '1'
         run: bash scripts/package-macos.sh '${{ matrix.target }}'
@@ -157,13 +139,8 @@ jobs:
           if [[ -f "$RUNNER_TEMP/clipboard-signing.keychain-db" ]]; then
             security delete-keychain "$RUNNER_TEMP/clipboard-signing.keychain-db"
           fi
-      - name: Package standalone binary
-        if: runner.os != 'macOS'
-        shell: bash
-        run: |
-          mkdir -p dist
-          cp 'target/${{ matrix.target }}/release/rust-clipboard-uploader${{ matrix.extension }}' 'dist/${{ matrix.release_name }}'
       - uses: actions/upload-artifact@v4
+        if: github.ref != 'refs/heads/refactor/mac-upload-service'
         with:
           name: ${{ matrix.artifact }}
           path: dist/*
@@ -199,5 +176,3 @@ jobs:
             artifacts/*.dmg
             artifacts/*.sha256
             artifacts/*-build-info.txt
-            artifacts/rust-clipboard-uploader-linux
-            artifacts/rust-clipboard-uploader-windows.exe
