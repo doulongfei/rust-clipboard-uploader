@@ -234,6 +234,11 @@ impl App {
                 self.page = 0;
                 self.service.send(Command::Delete(None));
             }
+            "open" => {
+                let url = text(msg, "url")?;
+                ensure!(upload::safe_link(url), "无法打开此链接");
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
             "copy" => self.copy(text(msg, "url")?, text(msg, "format")?),
             "folder" => unsafe { rcu_web_pick(true) },
             "directory" => publish(json!({"directory":msg["path"]})),

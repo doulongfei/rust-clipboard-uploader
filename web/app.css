@@ -428,3 +428,15 @@ input,textarea,.output,.url,.reason {user-select:text;-webkit-user-select:text}
 #toast {max-width:min(620px,90vw);overflow-wrap:anywhere;white-space:normal}
 .pop {max-height:calc(100vh - 20px);overflow:auto}
 button:disabled {cursor:default}
+
+.file-cover{display:flex;flex-direction:column;justify-content:center;align-items:center;width:100%;height:100%;gap:6px;
+  background:linear-gradient(145deg,var(--tint),var(--low));color:var(--sub);font-size:12px}
+.file-cover .ic{width:28px;height:28px;color:var(--a)}
+.file-cover .cut{max-width:85%}
+.file-cover small{color:var(--quiet)}
+.tile:nth-child(3n+2) .file-cover{background:linear-gradient(145deg,var(--gold),var(--low))}
+.tile:nth-child(3n+2) .file-cover .ic{color:var(--warn)}
+.tile:nth-child(3n+3) .file-cover{background:linear-gradient(145deg,var(--mint),var(--low))}
+.tile:nth-child(3n+3) .file-cover .ic{color:var(--good)}
+.modalbody p,.pref .small,.details b{overflow-wrap:anywhere}
+.pref .ctrl .input{min-width:0}

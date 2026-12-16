@@ -16,12 +16,13 @@ const active = t => ['上传中', '等待上传', '解析响应', '等待重试'
 const listenStatus = () => state;
 
 function theme() {
-  let dark = cfg.theme === '深色' || cfg.theme === '跟随系统' && matchMedia('(prefers-color-scheme:dark)').matches;
+  const appearance = pageId === 5 && dirty ? draft : cfg;
+  let dark = appearance.theme === '深色' || appearance.theme === '跟随系统' && matchMedia('(prefers-color-scheme:dark)').matches;
   let v = document.documentElement;
   v.dataset.dark = dark ? '1' : '0';
-  let a = colours[cfg.accent];
+  let a = colours[appearance.accent];
   for (let k of ['--a', '--a2', '--tint', '--primary-top', '--primary-bottom']) v.style.removeProperty(k);
-  if (cfg.accent) {
+  if (appearance.accent) {
     v.style.setProperty('--primary-top', 'color-mix(in srgb,' + a + ' 95%, white)');
     v.style.setProperty('--primary-bottom', 'color-mix(in srgb,' + a + ' 84%, #15102b)');
     v.style.setProperty('--a', dark ? 'color-mix(in srgb,' + a + ' 54%, white)' : a);
@@ -78,7 +79,7 @@ function nav() {
   $('#sidebar').innerHTML = '<div class="lights" aria-hidden="false">' + ib('panel', 'sidebar', '收起侧边栏') + '</div><div class="brand">' +
       logo + '<strong>Clipboard</strong></div><div class="label">工作区</div>' + [0, 1, 2].map(link).join('') +
       '<div class="label" style="margin-top:27px">偏好设置</div>' + [3, 4, 5].map(link).join('') + '<div class="sfoot">' +
-      button('<span class="cloud">' + icon('cloud') + '<i class="dot" style="background:' + (cfg.address ? '#21b484' : '#a5a9b7') +
+      button('<span class="cloud">' + icon('cloud') + '<i class="dot" style="background:' + (valid && !stopped ? '#21b484' : '#a5a9b7') +
       '"></i></span><span class="grow"><b>' + cfg.provider + '</b><span class="tiny cut">' + esc(host()) + '</span></span>' +
       icon('right'), 'nav:3', '', 'server') + '<div class="sidetool">' + button('快捷操作', 'tray', 'tray', 'traybtn i16') +
       ib(document.documentElement.dataset.dark === '1' ? 'sun' : 'moon', 'theme', '切换浅色与深色外观', 'i16') + '</div></div>';
@@ -89,7 +90,7 @@ function nav() {
 
 function hero() {
   let on = listening(),
-    msg = stopped ? '后台服务已停止，自动上传暂不可用' : !valid ? '配置图床后，即可自动上传剪贴板中的图片' : !cfg.watch ? '当前仅在你手动选择时上传图片' : paused ? '已暂停自动上传，期间可手动上传' : '截图和复制的图片将自动上传到 ' +
+    msg = stopped ? '后台服务已停止，自动上传暂不可用' : !valid ? '保存图床地址后可手动上传，也可按需开启监听' : !cfg.watch ? '当前仅在你手动选择时上传图片' : paused ? '已暂停自动上传，期间可手动上传' : '截图和复制的图片将自动上传到 ' +
         esc(host());
   let action = on ? 'pauseMenu' : stopped ? 'restart' : !valid ? 'nav:3' : !cfg.watch ? 'enable' : 'resume',
     txt = on ? '暂停监听' : stopped ? '重启后台服务' : !valid ? '配置图床' : !cfg.watch ? '开启监听' : '恢复监听';
@@ -100,7 +101,9 @@ function hero() {
 }
 
 function tile(t) {
-  return '<article class="tile">' + button(thumb(t), 'view:' + t.id, '', 'picture', 'aria-label="预览 ' + esc(t.name) + '"') +
+  const artwork = t.thumb ? thumb(t) :
+    '<span class="file-cover">'+icon('image')+'<span class="cut">'+esc(host(t.url))+'</span><small>'+esc(t.res)+'</small></span>';
+  return '<article class="tile">' + button(artwork, 'view:' + t.id, '', 'picture', 'aria-label="预览 ' + esc(t.name) + '"') +
       ib('more', 'fileMenu:' + t.id, '更多操作', 'above') + '<div class="below"><div class="grow"><div class="name" title="' + esc(t.name) +
       '">' + esc(t.name) + '</div><div class="small cut">' + esc(t.time) + '　·　' + esc(t.source) + '</div></div>' + ib('copy', 'copy:' +
       t.id, '复制链接', 'copy i16') + '</div></article>';
@@ -130,8 +133,8 @@ function taskRow(t) {
 function home() {
   let p = pending();
   return '<div class="home">' + hero() + part('最近上传', recent.length ? '<div class="grid">' + recent.slice(0, 3).map(tile).join('') +
-      '</div>' : noRows('暂无上传记录', '完成上传后，你可以在这里快速复制链接。', '', true), gotoBtn('查看全部', 2)) + part('上传队列', p.length ? '<div class="list">' +
-      p.slice(0, 2).map(taskRow).join('') + '</div>' : noRows('上传已完成', '当前没有需要处理的任务。', '', true), gotoBtn('查看队列', 1), p.length) +
+      '</div>' : noRows(cfg.history?'暂无上传记录':'本地历史已关闭', cfg.history?'完成上传后，你可以在这里快速复制链接。':'你仍可从上传队列中复制本次运行的链接。', '', true), gotoBtn('查看全部', 2)) + part('上传队列', p.length ? '<div class="list">' +
+      p.slice(0, 2).map(taskRow).join('') + '</div>' : noRows('队列为空', '当前没有需要处理的任务。', '', true), gotoBtn('查看队列', 1), p.length) +
       '</div>';
 }
 
@@ -158,6 +161,9 @@ function historyResults() {
         ib('copy', 'copy:' + t.id, '复制链接') + ib('more', 'fileMenu:' + t.id, '更多操作') + '</div></div>').join('') +
         '</div>', '', arr.length);
   }).join('') : noRows(query ? '未找到匹配的图片' : '还没有上传历史', query ? '换一个文件名、日期或链接试试。' : '上传后的图片将按日期排列。', button(query ? '清空搜索' : '选择图片', query ? 'resetSearch' : 'choose', query ? 'cross' : 'plus'));
+  if (items.length && !cfg.thumb && layout==='grid') {
+    html += notice('若要预览后续图片，请到“通用设置”开启保存缩略图。已有记录不会从图床重新下载。');
+  }
   return html + '<div class="pager">' + button('上一页', 'previous', '', 'btn sm', page ? '' : 'disabled') + '<span class="small">第 ' +
       (page + 1) + ' 页</span>' + button('下一页', 'next', '', 'btn sm', items.length >= cfg.pageSize ? '' : 'disabled') + '</div>';
 }
@@ -234,8 +240,8 @@ function tray(el) {
       '</div>').join('');
   pop(el, '<div class="trayhead row">' + logo + '<div class="grow"><b>Clipboard</b><div class="tiny cut">' + esc(host()) +
       '</div></div>' + badge(listenStatus(), listening() ? 'good' : 'warn', true) + '</div>' +
-      button('上传剪贴板', 'upload', 'upload', 'btn primary') + (listening() ? choice('暂停监听' +
-      icon('right'), 'subPause', 'pause') : stopped ? choice('重启服务', 'restart', 'retry') : choice('开启监听', paused ? 'resume' : 'enable', 'play')) +
+      button('上传剪贴板', 'upload', 'upload', 'btn primary', !valid||stopped?'disabled':'') + (listening() ? choice('暂停监听' +
+      icon('right'), 'subPause', 'pause') : stopped ? choice('重启服务', 'restart', 'retry') : choice(!valid?'配置图床':paused&&cfg.watch?'恢复监听':'开启监听', paused&&cfg.watch ? 'resume' : 'enable', 'play')) +
       sep + '<div class="eyebrow">最近上传</div>' + (rec || '<div class="small" style="padding:6px">暂无记录</div>') +
       choice('查看上传历史', 'nav:2', 'history') + sep + choice('显示主窗口', 'nav:0', 'panel') + choice('通用设置', 'nav:5', 'settings') +
       choice('退出 Clipboard', 'quit', 'cross'), 'tray');
@@ -381,16 +387,18 @@ function receivePacket(p) {
     valid = p.valid;
     version = p.version;
     cfg = form(saved);
-    if (p.reset || !dirty) clearDraft();else {
+    if (p.reset || !dirty) clearDraft();
+    else {
       draft.watch = cfg.watch;
       baseConfig.auto_watch = cfg.watch;
     }
     redraw = true;
   }
-  if (p.saved) closeModal();
+  if (p.saved || (p.error && $('#dialog [data-act="saveConfirmed"]'))) closeModal();
   if (p.tasks) {
     tasks = p.tasks.map(asTask);
-    if (pageId < 2) redraw = true;else if (cfg) nav();
+    if (pageId < 2) redraw = true;
+    else if (cfg) nav();
   }
   if (p.history) {
     recent = p.recent.map(asItem);
@@ -436,6 +444,10 @@ function receivePacket(p) {
   } else if (redraw && cfg) draw(true);
   if (p.notice || p.error) toast(p.error || p.notice);
   if (p.smoke) smokeTest();
+  if (checkingParser && (p.parsed || p.parseError || p.error)) {
+    checkingParser=false;
+    send('smoke',{ok:p.parsed==='https://img.example.com/file/alpine.png', detail:'Offline response round trip'});
+  }
 }
 window.receive = receivePacket;
 window.dragFiles = on => $('#drop').classList.toggle('show', on);
@@ -461,6 +473,7 @@ function preview(t) {
       (t.reason || '上传完成后即可复制链接。')), failed(t) ? 'warn' : '');
   modal(t.name, '<div class="largepic">' + image + '</div><div class="details">' + details + '</div>' +
       output, (!t.state ? button('从历史移除', 'delete:' + id, 'trash', 'btn red sm') + '<span class="spacer"></span>' : '') +
+      (t.url ? button('在浏览器打开', 'open:' + id, 'link', 'btn') : '') +
       button('完成', 'close', '', 'btn'), true);
 }
 
@@ -478,10 +491,11 @@ function handle(act, el) {
     case 'theme':
       {
         const next = document.documentElement.dataset.dark === '1' ? '浅色' : '深色';
-        if (dirty) {
+        if (dirty || !valid) {
           draft.theme = next;
+          changed();
           go(5);
-          toast('请与其他修改一起保存主题');
+          toast('请确认并保存主题设置');
           break;
         }
         send('save', {
@@ -508,7 +522,8 @@ function handle(act, el) {
       break;
     case 'disable':
     case 'enable':
-      if (!valid) go(3);else send('watch', {
+      if (!valid) go(3);
+      else send('watch', {
         on: action === 'enable'
       });
       break;
@@ -546,6 +561,9 @@ function handle(act, el) {
       break;
     case 'close':
       closeModal();
+      break;
+    case 'open':
+      if (t?.url) send('open', {url:t.url});
       break;
     case 'fileMenu':
       pop(el, choice('预览图片', 'view:' + id, 'image') + choice('复制链接', 'copy:' + id, 'link') + choice('复制 Markdown', 'md:' + id, 'code') +
@@ -761,6 +779,11 @@ document.addEventListener('input', e => {
         send('unlink');
         credentialDraft = false;
         draft.key = !!saved.credential_ref;
+        const pos=el.selectionStart;
+        draw(true);
+        const field=$('[data-bind="address"]');
+        field.focus();
+        if(pos!==null) field.setSelectionRange(pos,pos);
       }
     }
     changed();
@@ -796,6 +819,8 @@ matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => {
 });
 $('#drop').innerHTML = icon('image') + '松开以上传图片';
 
+// Only triggered by the CI switch. All edits stay in memory.
+let checkingParser=false;
 function smokeTest() {
   try {
     for (let i = 0; i < definitions.length; i++) {
@@ -810,10 +835,12 @@ function smokeTest() {
     if (!$('[data-bind="path"]') || configuration().provider !== 'custom_http') throw Error('HTTP');
     parseDialog();
     if (!$('#dialog').open) throw Error('dialog');
-    closeModal();
-    send('smoke', {
-      ok: true
-    });
+    checkingParser=true;
+    draft.path='/data/url';
+    draft.testStatus=true;
+    draft.code='/code';
+    draft.value='0';
+    handle('parseNow');
   } catch (error) {
     send('smoke', {
       ok: false,

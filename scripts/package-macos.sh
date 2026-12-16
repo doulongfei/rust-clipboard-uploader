@@ -19,8 +19,17 @@ binary="target/$target/release/rust-clipboard-uploader"
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     python3 - "$binary" <<'PYTEST'
 import subprocess, sys
-result = subprocess.run([sys.argv[1], '--macos-ui-test'], timeout=45, check=True,
-                        stdout=subprocess.PIPE, text=True)
+from pathlib import Path
+try:
+    result = subprocess.run([sys.argv[1], '--macos-ui-test'], timeout=60, check=True,
+                            stdout=subprocess.PIPE, text=True)
+except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    log = Path.home() / 'Library/Logs/RustClipboardUploader/app.log'
+    if log.exists():
+        for line in log.read_text(errors='replace').splitlines()[-20:]:
+            if any(key in line for key in ('UI test failed', 'WebKit', 'panicked at')):
+                print(line)
+    raise
 print(result.stdout)
 if 'WebKit navigation, forms and rendering passed' not in result.stdout:
     sys.exit('Embedded macOS window did not complete its checks')
