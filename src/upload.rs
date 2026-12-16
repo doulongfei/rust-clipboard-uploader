@@ -284,6 +284,7 @@ pub fn validate(c: &Config) -> Result<()> {
     if c.request.body == "json_base64" {
         json_body(c, b"")?;
     }
+    ensure!(c.request.fields.keys().chain(c.request.query.keys()).all(|s|!s.trim().is_empty()),"请填写参数名");
     let mut names = std::collections::HashSet::new();
     for (k, v) in c.headers.iter().chain(
         c.credential_ref

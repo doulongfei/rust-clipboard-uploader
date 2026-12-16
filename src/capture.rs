@@ -1,6 +1,6 @@
 use crate::config::Config;
 use anyhow::{ensure, Context, Result};
-use crossbeam_channel::{bounded, select, Receiver, Sender};
+use crossbeam_channel::{bounded, select_biased, Receiver, Sender};
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
 use notify::Watcher;
 use std::{
@@ -119,11 +119,23 @@ fn read(c: &Config) -> Result<Option<Vec<u8>>> {
         let pb = unsafe { NSPasteboard::generalPasteboard() };
         let types = unsafe { pb.types() }.context("剪贴板暂不可读，请检查系统粘贴权限")?;
         ensure!(!types.is_empty(), "剪贴板暂无数据");
+        if types.iter().any(|t|unsafe{t.isEqualToString(NSPasteboardTypePNG)}) {
         if let Some(raw) = unsafe { pb.dataForType(NSPasteboardTypePNG) } {
             size_ok(c, raw.bytes().len())?;
             return Ok(Some(raw.bytes().to_vec()));
         }
-        if types.iter().any(|t|unsafe{t.isEqualToString(NSPasteboardTypeTIFF)||t.isEqualToString(NSPasteboardTypePNG)}||matches!(t.to_string().as_str(),"public.jpeg"|"public.heic"|"public.webp"|"com.compuserve.gif")){return rgba(c).map(Some)}
+        }
+        for kind in types.iter(){
+            if matches!(kind.to_string().as_str(),"public.jpeg"|"public.webp"|"org.webmproject.webp"|"public.tiff"){
+                if let Some(raw)=unsafe{pb.dataForType(kind)}{
+                    if raw.bytes().len()<=c.image.max_size_mb*1048576 && image::guess_format(raw.bytes()).is_ok(){return Ok(Some(raw.bytes().to_vec()));}
+                }
+            }
+        }
+        if types.iter().any(|t|{
+            (unsafe{t.isEqualToString(NSPasteboardTypeTIFF)||t.isEqualToString(NSPasteboardTypePNG)})
+            ||matches!(t.to_string().as_str(),"public.jpeg"|"public.heic"|"public.webp"|"com.compuserve.gif")
+        }){return rgba(c).map(Some)}
         Ok(None)
     })
 }
@@ -142,8 +154,17 @@ fn clipboard(c: &Config, manual: bool, rev: Option<u64>) -> Result<Option<Snapsh
 }
 fn file(c: &Config, p: &Path, manual: bool) -> Result<Snapshot> {
     ensure!(p.symlink_metadata()?.is_file(), "仅支持普通图片文件");
-    size_ok(c, p.metadata()?.len() as usize)?;
-    prepare(c, std::fs::read(p)?, if manual { "拖放" } else { "目录" })
+    use std::io::Read;
+    let mut options=std::fs::OpenOptions::new();options.read(true);
+    #[cfg(target_os="macos")]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file=options.open(p)?;
+    size_ok(c,file.metadata()?.len() as usize)?;
+    let mut data=Vec::new();
+    file.take((c.image.max_size_mb*1048576+1) as u64).read_to_end(&mut data)?;
+    prepare(c,data,if manual{"拖放"}else{"目录"})
 }
 pub fn copy(text: &str) -> bool {
     arboard::Clipboard::new()
@@ -213,6 +234,7 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
     let mut active = false;
     let mut last = Instant::now();
     let mut retries = 0;
+    let mut settling: HashMap<PathBuf, u8> = HashMap::new();
     loop {
         let delay = if let Some(c) = config.as_ref().filter(|_| active) {
             let ms = match last.elapsed().as_secs() {
@@ -227,10 +249,16 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
         let delay = pending.map_or(delay, |d| {
             delay.min(d.saturating_duration_since(Instant::now()))
         });
-        select! {
-        recv(rx)->cmd=>match cmd{
+        enum Wake { Input(Result<Input,crossbeam_channel::RecvError>),File,Tick }
+        let wake=select_biased!{
+            recv(rx) -> cmd=> Wake::Input(cmd),
+            recv(changed) -> _=> Wake::File,
+            default(delay)=> Wake::Tick
+        };
+        match wake {
+        Wake::Input(cmd)=>match cmd{
         Ok(Input::Configure(n,c,on))=>{
-        epoch=n;config=c;active=on;seen=if active{revision()}else{None};_watcher=None;pending=None;last=Instant::now();retries=0;
+        settling.clear();epoch=n;config=c;active=on;seen=if active{revision()}else{None};_watcher=None;pending=None;last=Instant::now();retries=0;
         if let Some(dir)=config.as_ref().filter(|_|active).and_then(|c|c.watch_directory.as_deref()){
         match watch(dir,signal.clone()).and_then(|w|Ok((w,scan(dir)?))){
         Ok((w,b))=>{_watcher=Some(w);baseline=b;}
@@ -248,8 +276,8 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
         Ok(Input::Test)=>{if let Some(c)=&config{emit(&tx,epoch,encode(&DynamicImage::new_rgba8(16,16),ImageFormat::Png).and_then(|d|prepare(c,d,"测试")));}}
         _=>return,
         },
-        recv(changed)->_=>{if active{pending=Some(Instant::now()+Duration::from_millis(300));}},
-        default(delay)=>{}
+        Wake::File=>{if active{pending.get_or_insert(Instant::now()+Duration::from_millis(300));}},
+        Wake::Tick=>{}
         }
         let Some(c) = config.as_ref().filter(|_| active) else {
             continue;
@@ -263,22 +291,26 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
                         .filter(|(p, m)| baseline.get(*p) != Some(*m))
                         .collect();
                     paths.sort_by_key(|(_, m)| m.1);
-                    for (p, m) in paths {
-                        if let Ok(s) = file(c, p, false) {
-                            if p.metadata()
-                                .is_ok_and(|a| a.len() == m.0 && a.modified().ok() == Some(m.1))
-                            {
-                                emit(&tx, epoch, Ok(s));
-                            } else {
-                                let _ = signal.try_send(());
-                            }
-                        } else {
-                            let _ = tx.send(Output::Error(
-                                epoch,
-                                "目录图片尚未写完或格式不受支持，请拖入重试".into(),
-                            ));
+                    let mut retry_paths=Vec::new();
+                    for (p,m) in paths {
+                        
+                        let stable=file(c,p,false).ok().filter(|_| p.metadata()
+                                .is_ok_and(|a| a.len()==m.0 && a.modified().ok()==Some(m.1)));
+                        if let Some(s)=stable{
+                            emit(&tx,epoch,Ok(s));settling.remove(p);
+                        }else{
+                            let attempt=settling.entry(p.clone()).or_default();
+                            *attempt+=1;
+                            if *attempt<4{retry_paths.push(p.clone());}
+                            else{settling.remove(p);let _=tx.send(Output::Error(epoch,"目录文件无法读取，请检查图片格式或大小".into()));}
                         }
                     }
+                    if !retry_paths.is_empty(){
+                        pending=Some(Instant::now()+Duration::from_millis(500));
+                    }
+                    let mut fresh=fresh;
+                    for path in retry_paths{fresh.remove(&path);}
+                    settling.retain(|p,_|p.exists());
                     baseline = fresh;
                 }
             }

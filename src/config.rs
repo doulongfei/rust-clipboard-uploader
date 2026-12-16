@@ -49,7 +49,7 @@ options!(Dedup {
 });
 options!(Upload {
  concurrency:usize=2,queue_capacity:usize=32,connect_timeout_seconds:u64=10,
- timeout_seconds:u64=90,max_retries:usize=2,retry_delays_seconds:Vec<u64>=vec![2,5],
+ timeout_seconds:u64=90,max_retries:usize=2,retry_delays_seconds:Vec<u64> = vec![2,5],
  max_response_bytes:u64=1048576,
 });
 options!(Image {
@@ -82,21 +82,21 @@ pub struct Condition {
     pub equals: Value,
 }
 options!(Mapping {
- format:String="json".into(),success:Option<Condition>=None,url_paths:Vec<String>=Vec::new(),
- src:Option<String>=None,public_url:Option<String>=None,file_name:Option<String>=None,
- expires_at:Option<String>=None,error_message:Option<String>=None,base_url:Option<String>=None,
+ format:String="json".into(),success:Option<Condition> = None,url_paths:Vec<String>=Vec::new(),
+ src:Option<String> = None,public_url:Option<String> = None,file_name:Option<String> = None,
+ expires_at:Option<String> = None,error_message:Option<String> = None,base_url:Option<String> = None,
 });
 options!(Config {
  config_version:u32=2,provider:String="custom_http".into(),upload_url:String=String::new(),
  method:String="POST".into(),file_field:String="file".into(),headers:Pairs=Pairs::new(),
- response:Option<String>=None,response_map:Option<Mapping>=None,
- credential_ref:Option<String>=None,auth:Auth=Auth::default(),request:Request=Request::default(),
+ response:Option<String> = None,response_map:Option<Mapping> = None,
+ credential_ref:Option<String> = None,auth:Auth=Auth::default(),request:Request=Request::default(),
  imgbed:ImgBed=ImgBed::default(),clipboard:Clipboard=Clipboard::default(),deduplication:Dedup=Dedup::default(),
  upload:Upload=Upload::default(),image:Image=Image::default(),cache:Cache=Cache::default(),
  history:History=History::default(),logging:Logging=Logging::default(),
  auto_watch:bool=false,auto_retry:bool=true,copy_to_clipboard:bool=false,notify_on_success:bool=false,
  close_to_tray:bool=true,hotkey:String=String::new(),theme_mode:String="system".into(),
- accent_color:String="blue".into(),watch_directory:Option<PathBuf>=None,
+ accent_color:String="blue".into(),watch_directory:Option<PathBuf> = None,
  confirm_http:bool=false,confirmed_legacy_host:bool=false,
 });
 pub fn dirs() -> Result<ProjectDirs> {
@@ -246,10 +246,7 @@ impl Config {
     pub fn save(&self) -> Result<()> {
         let p = path()?;
         if let Ok(s) = fs::read(&p) {
-            if matches!(
-                std::str::from_utf8(&s).ok().and_then(|s| parse(s).ok()),
-                None
-            ) {
+            if std::str::from_utf8(&s).ok().and_then(|s| parse(s).ok()).is_none() {
                 let backup = p.with_extension(format!("invalid-{}.yaml", uuid::Uuid::new_v4()));
                 atomic_write(&backup, &s)?;
             }

@@ -5,7 +5,7 @@ use crate::{
     upload::{self, Failure, Link},
 };
 use anyhow::{ensure, Context, Result};
-use crossbeam_channel::{bounded, select, unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, select_biased, unbounded, Receiver, Sender, RecvError};
 use std::{
     path::PathBuf,
     sync::{
@@ -130,7 +130,7 @@ enum Done {
     Result(String, std::result::Result<Link, Failure>),
 }
 pub struct Service {
-    pub tx: Sender<Command>,
+    tx: Sender<Command>,
     pub rx: Receiver<Event>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -143,7 +143,7 @@ impl Service {
                 let _ = events.send(e);
                 ctx.request_repaint();
             };
-            if let Err(e) = run(c, cmd, &tell) {
+            if let Err(e) = run(c, cmd, &tell, Store::open()) {
                 tell(Event::Notice(format!("后台服务暂停 · {e}")));
             }
         });
@@ -189,7 +189,7 @@ fn workers(epoch: Arc<AtomicU64>) -> (Sender<Work>, Receiver<Done>) {
 fn invalidate(jobs: &mut [Job], c: &Config, pause: bool) {
     let target = c.target();
     for j in jobs {
-        if !j.row.status.running() && j.shot.is_some() && (j.target != target || (pause && j.auto))
+        if matches!(j.row.status,Status::Queued|Status::Waiting(_)) && j.shot.is_some() && (j.target != target || (pause && j.auto))
         {
             j.row.status = Status::Frozen;
             j.row.message = if j.target != target {
@@ -214,8 +214,7 @@ fn duplicate(old: &Snapshot, new: &Snapshot, elapsed: Duration, c: &Config) -> b
         && old.hash == new.hash
         && elapsed <= Duration::from_secs(c.deduplication.window_seconds)
 }
-fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event)) -> Result<()> {
-    let db = Store::open();
+fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event),db:Result<Store>) -> Result<()> {
     if db.is_err() {
         tell(Event::Notice("历史数据库不可用，磁盘缓存将暂停".into()));
     }
@@ -387,8 +386,21 @@ fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event)) -
             .chain([tick])
             .min()
             .unwrap_or(tick);
-        select! {
-        recv(commands)->cmd=>match cmd{
+        // Keep control messages ahead of pending snapshots, even under a burst of captures.
+        enum Wake {
+            Control(Result<Command,RecvError>),
+            Upload(Result<Done,RecvError>),
+            Capture(Result<Output,RecvError>),
+            Deadline,
+        }
+        let wake=select_biased! {
+            recv(commands) -> m => Wake::Control(m),
+            recv(done) -> m => Wake::Upload(m),
+            recv(shots) -> m => Wake::Capture(m),
+            default(deadline.saturating_duration_since(Instant::now())) => Wake::Deadline,
+        };
+        match wake {
+        Wake::Control(cmd)=>match cmd{
         Err(_)|Ok(Command::Stop)=>{
         epoch.fetch_add(1,Ordering::AcqRel);let _=input.send(Input::Stop);stopping=Some(Instant::now()+Duration::from_secs(2));
         }
@@ -423,7 +435,7 @@ fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event)) -
         }
         _=>tell(Event::Notice("请先保存有效的图床配置".into()))
         },
-        recv(shots)->shot=>match shot{
+        Wake::Capture(shot)=>match shot{
         Ok(Output::Error(n,e))if n==generation=>tell(Event::Notice(e)),
         Ok(Output::Image(n,s))if n==generation&&valid&&stopping.is_none()=>{
         if recent.as_ref().is_some_and(|(old,t)|duplicate(old,&s,t.elapsed(),&c)){continue}
@@ -436,14 +448,16 @@ fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event)) -
         };
         if let Err(e)=accept(){tell(Event::Notice(e.to_string()));continue}
         if s.revision.is_some(){latest=id.clone();}
-        recent=Some((s.clone(),Instant::now()));
+        // Deduplication needs only metadata. Do not pin a successfully uploaded image.
+        let fingerprint=Snapshot{data:Arc::from([]),thumb:None,..s.clone()};
+        recent=Some((fingerprint,Instant::now()));
         jobs.push(Job::new(id,s,&c,generation));dirty=true;
         }
         Err(_) if stopping.is_some()=>{if running>0{thread::sleep(Duration::from_millis(10));}},
         Err(_)=>anyhow::bail!("采集线程退出"),
         _=>{}
         },
-        recv(done)->result=>{
+        Wake::Upload(result)=>{
         let msg=result.context("上传线程退出")?;
         let (id,r)=match msg{Done::Processing(id)=>(id,None),Done::Result(id,r)=>(id,Some(r))};
         let Some(j)=jobs.iter_mut().find(|j|j.row.id==id&&j.row.status.running())else{continue};
@@ -453,6 +467,7 @@ fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event)) -
         match r{
         Ok(link)=>{
         let saved=db.as_mut().is_some_and(|d|d.finish(&id,s,&link,j.started.elapsed().as_millis() as i64,c.history.enabled).is_ok());
+        if !saved{if let Some(d)=&db{let _=d.forget(&id);}}
         j.row.status=Status::Success;j.row.url=link.url.clone();
         let mut msg="上传成功".to_string();
         if !saved&&c.history.enabled{msg.push_str(" · 历史未保存");}
@@ -463,7 +478,7 @@ fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event)) -
         msg.push_str(if capture::copy(&text){" · 已复制"}else{" · 复制失败"});
         }else if policy=="smart"{msg.push_str(" · 保留当前剪贴板");}
         }
-        if c.notify_on_success&&stopping.is_none(){crate::send_notification(&msg,&c.host());}
+        if c.notify_on_success&&stopping.is_none()&&j.epoch==generation{crate::send_notification(&msg,&c.host());}
         j.row.message=msg.clone();j.shot=None;
         tell(Event::Refresh);tell(Event::Notice(msg));
         }
@@ -485,7 +500,7 @@ fn run(mut c: Arc<Config>, commands: Receiver<Command>, tell: &impl Fn(Event)) -
         }
         tracing::info!(task=%id, status=j.row.status.label(),elapsed_ms=j.started.elapsed().as_millis() as u64,"upload");
         }
-        default(deadline.saturating_duration_since(Instant::now()))=>{}
+        Wake::Deadline=>{}
         }
     }
     Ok(())

@@ -32,6 +32,10 @@ impl Store {
     }
     pub fn at(path: &Path) -> Result<Self> {
         let mut db = Connection::open(path)?;
+        #[cfg(unix)]{
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o600))?;
+        }
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(version <= 2, "数据库由更高版本创建");
@@ -154,10 +158,11 @@ impl Store {
         Ok(())
     }
     pub fn stage(&self, id: &str, state: &str, expiry: i64) -> Result<()> {
-        self.0.execute(
+        let changed=self.0.execute(
             "UPDATE pending SET state=?2,expires=?3 WHERE uid=?1",
             params![id, state, expiry],
         )?;
+        ensure!(changed==1,"缓存已过期");
         Ok(())
     }
     pub fn forget(&self, id: &str) -> Result<()> {
