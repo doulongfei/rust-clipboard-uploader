@@ -25,11 +25,11 @@ fn independent_copy_is_not_a_duplicate() {
 fn pause_and_target_switch_freeze_pending_work() {
     let mut cfg = fixture();
     let mut jobs = vec![Job::new("one".into(), shot(3), &cfg, 1)];
-    invalidate(&mut jobs, &cfg, true);
+    invalidate(&mut jobs, &cfg, true,None);
     assert_eq!(jobs[0].row.status, Status::Frozen);
     jobs[0].row.status = Status::Waiting(Instant::now());
     cfg.upload_url = "https://other.example/upload".into();
-    invalidate(&mut jobs, &cfg, false);
+    invalidate(&mut jobs, &cfg, false,None);
     assert_eq!(jobs[0].row.status, Status::Frozen);
     assert_ne!(jobs[0].target, cfg.target());
 }
@@ -103,6 +103,7 @@ fn background_service_retries_original_when_source_changes() {
     });
     let (tx, cmd) = unbounded();
     let (events, rx) = unbounded();
+    let pause_path=dir.path().join("watch.pause");
     let engine = thread::spawn(move || {
         run(
             Arc::new(c),
@@ -111,6 +112,7 @@ fn background_service_retries_original_when_source_changes() {
                 let _ = events.send(e);
             },
             Ok(db),
+            &pause_path,
         )
     });
     tx.send(Command::Read(Some(path))).unwrap();

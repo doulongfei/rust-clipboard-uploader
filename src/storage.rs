@@ -22,6 +22,7 @@ pub struct Restored {
     pub shot: Snapshot,
     pub state: String,
     pub automatic: bool,
+    pub expires: i64,
 }
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
@@ -37,7 +38,7 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
-        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        db.busy_timeout(std::time::Duration::from_millis(120))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(version <= 2, "数据库由更高版本创建");
         if version < 2 {
@@ -105,6 +106,17 @@ impl Store {
         ms: i64,
         history: bool,
     ) -> Result<()> {
+        // This operation is local only. Never re-enter the HTTP worker after remote success.
+        for attempt in 0..3 {
+            match self.commit_result(id,s,l,ms,history) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt==2 => return Err(e),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(30 << attempt)),
+            }
+        }
+        unreachable!()
+    }
+    fn commit_result(&mut self,id:&str,s:&Snapshot,l:&Link,ms:i64,history:bool)->Result<()> {
         let tx = self.0.transaction()?;
         if history {
             tx.execute(
@@ -176,8 +188,8 @@ impl Store {
         if c.cache.mode != "disk" {
             return Ok(result);
         }
-        let mut q=self.0.prepare("SELECT uid,bytes,hash,source,width,height,state,length(bytes) FROM pending WHERE target=?1 ORDER BY rowid")?;
-        let mut rows = q.query([c.target()])?;
+        let mut q=self.0.prepare("SELECT uid,bytes,hash,source,width,height,state,length(bytes),expires FROM pending WHERE target IN (?1,?2) ORDER BY rowid")?;
+        let mut rows = q.query([c.target(), c.legacy_target()])?;
         let mut left = c.cache.memory_limit_mb * 1048576;
         while let Some(r) = rows.next()? {
             let size: usize = r.get(7)?;
@@ -195,6 +207,7 @@ impl Store {
                 id: r.get(0)?,
                 shot: s,
                 state: r.get(6)?,
+                expires:r.get(8)?,
                 automatic: matches!(src.as_str(), "自动" | "目录"),
             });
             left -= size;

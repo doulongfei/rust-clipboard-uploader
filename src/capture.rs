@@ -46,6 +46,7 @@ pub enum Input {
 pub enum Output {
     Image(u64, Snapshot),
     Error(u64, String),
+    Stopped,
 }
 pub fn encode(img: &DynamicImage, fmt: ImageFormat) -> Result<Vec<u8>> {
     let mut buf = Cursor::new(Vec::new());
@@ -59,19 +60,48 @@ fn size_ok(c: &Config, n: usize) -> Result<()> {
     );
     Ok(())
 }
-pub fn decode(bytes: &[u8]) -> Result<DynamicImage> {
+fn dimensions(bytes:&[u8])->Result<(u32,u32)> {
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let (w, h) = reader.into_dimensions()?;
     ensure!(u64::from(w) * u64::from(h) <= 40_000_000, "图片像素过多");
+    ensure!(w>0 && h>0,"图片尺寸无效");
+    Ok((w,h))
+}
+pub fn decode(bytes:&[u8])->Result<DynamicImage>{
+    dimensions(bytes)?;
     Ok(image::load_from_memory(bytes)?)
+}
+// Reject incomplete or corrupted chunks without allocating a full RGBA surface.
+fn check_png(data:&[u8])->Result<()> {
+    let mut rest=&data[8..];
+    let mut pixels=false;
+    while rest.len()>=12 {
+        let n=u32::from_be_bytes(rest[..4].try_into()?) as usize;
+        ensure!(n<=rest.len()-12,"PNG 数据不完整");
+        let crc=u32::from_be_bytes(rest[n+8..n+12].try_into()?);
+        ensure!(crc32fast::hash(&rest[4..n+8])==crc,"PNG 校验失败");
+        match &rest[4..8] {
+            b"IDAT" if n>0=>pixels=true,
+            b"IEND" if n==0 && pixels && rest.len()==12=>return Ok(()),
+            _=>{}
+        }
+        rest=&rest[12+n..];
+    }
+    anyhow::bail!("PNG 数据不完整")
 }
 fn prepare(c: &Config, data: Vec<u8>, source: &'static str) -> Result<Snapshot> {
     size_ok(c, data.len())?;
     let fmt = image::guess_format(&data)?;
+    let keep_png=c.image.format=="png" && fmt==ImageFormat::Png && c.image.preserve_original_png;
+    if keep_png && !(c.history.enabled && c.history.thumbnail_enabled) {
+        let (w,h)=dimensions(&data)?;
+        check_png(&data)?;
+        return Ok(Snapshot::new(data,w,h,source));
+    }
     let img = decode(&data)?;
     let data = if c.image.format == "webp" {
         encode(&img, ImageFormat::WebP)?
-    } else if fmt == ImageFormat::Png && c.image.preserve_original_png {
+    } else if keep_png {
         data
     } else {
         encode(&img, ImageFormat::Png)?
@@ -159,14 +189,20 @@ fn read(c: &Config) -> Result<Option<Vec<u8>>> {
 fn read(c: &Config) -> Result<Option<Vec<u8>>> {
     rgba(c).map(Some)
 }
-fn clipboard(c: &Config, manual: bool, rev: Option<u64>) -> Result<Option<Snapshot>> {
-    let Some(data) = read(c)? else {
-        return Ok(None);
+struct Raw {
+    epoch:u64,
+    config:Arc<Config>,
+    revision:Option<u64>,
+    bytes:Vec<u8>,
+    manual:bool
+}
+fn clipboard(c:&Arc<Config>,manual:bool,rev:Option<u64>,epoch:u64,queue:&Sender<Raw>)->Result<()> {
+    let Some(bytes)=read(c)? else {
+        ensure!(!manual,"剪贴板没有图片");
+        return Ok(());
     };
-    ensure!(rev == revision(), "剪贴板已更新");
-    let mut s = prepare(c, data, if manual { "手动" } else { "自动" })?;
-    s.revision = rev;
-    Ok(Some(s))
+    ensure!(rev==revision(),"剪贴板已更新");
+    queue.try_send(Raw{epoch,config:c.clone(),revision:rev,bytes,manual}).map_err(|_|anyhow::anyhow!("图片处理队列已满，请稍后重试"))
 }
 fn file(c: &Config, p: &Path, manual: bool) -> Result<Snapshot> {
     ensure!(p.symlink_metadata()?.is_file(), "仅支持普通图片文件");
@@ -242,29 +278,90 @@ fn watch(dir: &Path, tx: Sender<()>) -> Result<notify::RecommendedWatcher> {
     w.watch(dir, notify::RecursiveMode::NonRecursive)?;
     Ok(w)
 }
-pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
+fn supervise(tx:Sender<Output>,f:impl FnOnce(Sender<Output>)+Send+'static) {
+    std::thread::spawn(move||{
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(tx.clone()))).is_err(){
+            let _=tx.send(Output::Stopped);
+        }
+    });
+}
+pub fn listen(rx:Receiver<Input>, tx:Sender<Output>) {
+    let (files,frx)=crossbeam_channel::unbounded();
+    let (raw,images)=bounded::<Raw>(2);
+    supervise(tx.clone(),move|out|file_loop(frx,out));
+    supervise(tx.clone(),move|out|{
+        for r in images {
+            let result=prepare(&r.config,r.bytes,if r.manual {"手动"} else {"自动"}).map(|mut s|{s.revision=r.revision;s});
+            emit(&out,r.epoch,result);
+        }
+    });
+    let mut seen=None;
+    let mut epoch=0;
+    let mut config:Option<Arc<Config>>=None;
+    let mut active=false;
+    let mut last=Instant::now();
+    let mut retries=0;
+    let mut retry_revision=None;
+    loop {
+        let delay=if let Some(c)=config.as_ref().filter(|_|active) {
+            let ms=match last.elapsed().as_secs(){
+                0..=9=>c.clipboard.active_poll_ms,
+                10..=59=>c.clipboard.normal_poll_ms,
+                _=>c.clipboard.idle_poll_ms
+            };
+            Duration::from_millis(if retries>0{60}else{ms})
+        }else{Duration::from_secs(86400)};
+        match rx.recv_timeout(delay) {
+            Ok(Input::Configure(n,c,on))=>{
+                epoch=n;
+                active=on;
+                config=c.clone();
+                seen=if active {revision()}else{None};
+                last=Instant::now();
+                retries=0;
+                retry_revision=None;
+                if files.send(Input::Configure(n,c,on)).is_err(){return;}
+                continue;
+            }
+            Ok(Input::Manual(None))=>{
+                if let Some(c)=&config{
+                    if let Err(e)=clipboard(c,true,revision(),epoch,&raw){
+                        let _=tx.send(Output::Error(epoch,e.to_string()));
+                    }
+                }
+            }
+            Ok(Input::Stop)|Err(crossbeam_channel::RecvTimeoutError::Disconnected)=>return,
+            Ok(other)=>{if files.send(other).is_err(){return;}},
+            Err(crossbeam_channel::RecvTimeoutError::Timeout)=>{}
+        }
+        let Some(c)=config.as_ref().filter(|_|active) else {continue};
+        let rev=revision();
+        if rev==seen {continue;}
+        if retry_revision!=rev{retries=0;retry_revision=rev;}
+        last=Instant::now();
+        if rev.is_some(){
+            if let Err(e)=clipboard(c,false,rev,epoch,&raw) {
+                if retries<2 {retries+=1;continue;}
+                emit(&tx,epoch,Err(e));
+            }
+        }
+        seen=rev;
+        retries=0;
+    }
+}
+fn file_loop(rx:Receiver<Input>,tx:Sender<Output>) {
     let (signal, changed) = bounded(1);
     let mut _watcher = None;
     let mut baseline = Files::new();
     let mut pending: Option<Instant> = None;
-    let mut seen = None;
+
     let mut epoch = 0;
     let mut config: Option<Arc<Config>> = None;
     let mut active = false;
-    let mut last = Instant::now();
-    let mut retries = 0;
+
     let mut settling: HashMap<PathBuf, u8> = HashMap::new();
     loop {
-        let delay = if let Some(c) = config.as_ref().filter(|_| active) {
-            let ms = match last.elapsed().as_secs() {
-                0..=9 => c.clipboard.active_poll_ms,
-                10..=59 => c.clipboard.normal_poll_ms,
-                _ => c.clipboard.idle_poll_ms,
-            };
-            Duration::from_millis(if retries > 0 { 60 } else { ms })
-        } else {
-            Duration::from_secs(86400)
-        };
+        let delay=Duration::from_secs(86400);
         let delay = pending.map_or(delay, |d| {
             delay.min(d.saturating_duration_since(Instant::now()))
         });
@@ -285,11 +382,10 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
                     epoch = n;
                     config = c;
                     active = on;
-                    seen = if active { revision() } else { None };
+
                     _watcher = None;
                     pending = None;
-                    last = Instant::now();
-                    retries = 0;
+
                     if let Some(dir) = config
                         .as_ref()
                         .filter(|_| active)
@@ -310,15 +406,8 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
                     }
                     continue;
                 }
-                Ok(Input::Manual(p)) => {
-                    if let Some(c) = &config {
-                        let r = if let Some(p) = p {
-                            file(c, &p, true)
-                        } else {
-                            clipboard(c, true, revision()).and_then(|s| s.context("剪贴板没有图片"))
-                        };
-                        emit(&tx, epoch, r);
-                    }
+                Ok(Input::Manual(Some(p)))=>{
+                    if let Some(c)=&config{emit(&tx,epoch,file(c,&p,true));}
                 }
                 Ok(Input::Test) => {
                     if let Some(c) = &config {
@@ -353,6 +442,7 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
                     paths.sort_by_key(|(_, m)| m.1);
                     let mut retry_paths = Vec::new();
                     for (p, m) in paths {
+                        if !rx.is_empty(){retry_paths.push(p.clone());continue;}
                         let stable = file(c, p, false).ok().filter(|_| {
                             p.metadata()
                                 .is_ok_and(|a| a.len() == m.0 && a.modified().ok() == Some(m.1))
@@ -386,26 +476,6 @@ pub fn listen(rx: Receiver<Input>, tx: Sender<Output>) {
                 }
             }
         }
-        let rev = revision();
-        if rev == seen {
-            continue;
-        }
-        last = Instant::now();
-        if rev.is_none() {
-            seen = None;
-            continue;
-        }
-        match clipboard(c, false, rev) {
-            Ok(Some(s)) => emit(&tx, epoch, Ok(s)),
-            Ok(None) => {}
-            Err(_) if retries < 2 => {
-                retries += 1;
-                continue;
-            }
-            Err(e) => emit(&tx, epoch, Err(e)),
-        }
-        seen = rev;
-        retries = 0;
     }
 }
 fn emit(tx: &Sender<Output>, n: u64, result: Result<Snapshot>) {

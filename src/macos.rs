@@ -105,6 +105,15 @@ pub fn init_logging(cfg: &crate::config::Logging) -> Result<()> {
         .home_dir()
         .join("Library/Logs/RustClipboardUploader");
     fs::create_dir_all(&dir)?;
+    rotate(&dir,cfg,true)?;
+    let cfg=cfg.clone();
+    std::thread::Builder::new().name("log-rotation".into()).spawn(move||loop{
+        std::thread::sleep(Duration::from_secs(60));
+        let _=rotate(&dir,&cfg,false);
+    })?;
+    Ok(())
+}
+fn rotate(dir:&std::path::Path,cfg:&crate::config::Logging,initial:bool)->Result<()> {
     let path = dir.join("app.log");
     if fs::metadata(&path)
         .map(|m| m.len() > cfg.max_file_size_mb.clamp(1, 100) * 1024 * 1024)
@@ -125,7 +134,7 @@ pub fn init_logging(cfg: &crate::config::Logging) -> Result<()> {
                 }
             }
         }
-    }
+    }else if !initial {return Ok(());}
     let log = OpenOptions::new()
         .create(true)
         .append(true)

@@ -124,6 +124,13 @@ fn read_field(v: &Value, p: &Option<String>) -> String {
         .unwrap_or_default()
         .to_owned()
 }
+fn expiry(v: &Value,p:&Option<String>) -> String {
+    match p.as_ref().and_then(|key| v.pointer(key)) {
+        Some(Value::Number(n)) if n.is_u64() => n.to_string(),
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new()
+    }
+}
 fn mapped(v: &Value, m: &Mapping) -> Result<Link> {
     if let Some(test) = &m.success {
         if v.pointer(&test.path) != Some(&test.equals) {
@@ -151,7 +158,7 @@ fn mapped(v: &Value, m: &Mapping) -> Result<Link> {
             src: read_field(v, &m.src),
             public_url: read_field(v, &m.public_url),
             file_name: read_field(v, &m.file_name),
-            expires_at: read_field(v, &m.expires_at),
+            expires_at: expiry(v, &m.expires_at),
         });
     }
     bail!("响应缺少有效链接字段 {}", m.url_paths.join(", "))
