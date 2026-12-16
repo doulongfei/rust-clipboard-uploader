@@ -1,18 +1,27 @@
-mod config;
 mod capture;
-mod storage;
-mod upload;
+mod config;
+#[cfg(target_os = "macos")]
+mod macos;
 mod service;
+mod storage;
 mod ui;
-#[cfg(target_os="macos")] mod macos;
-#[cfg(target_os="macos")] use config::data_dir;
-use global_hotkey::{hotkey::{Code,HotKey,Modifiers},GlobalHotKeyEvent,GlobalHotKeyManager,HotKeyState};
-use std::{fs,sync::Arc,thread};
-#[cfg(target_os="macos")] use std::sync::atomic::{AtomicBool,Ordering};
-use tray_icon::{menu::{Menu,MenuItem,CheckMenuItem,Submenu,PredefinedMenuItem,MenuEvent},Icon as TrayIconImg,TrayIcon,TrayIconBuilder};
-#[cfg(target_os="macos")]
+mod upload;
+#[cfg(target_os = "macos")]
+use config::data_dir;
+use crossbeam_channel::{unbounded, Receiver};
+use global_hotkey::{
+    hotkey::{Code, HotKey, Modifiers},
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fs, sync::Arc, thread};
+use tray_icon::{
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+    Icon as TrayIconImg, TrayIcon, TrayIconBuilder,
+};
+#[cfg(target_os = "macos")]
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-use crossbeam_channel::{unbounded,Receiver};
 fn show_main_window(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     if cfg!(target_os = "macos") {
@@ -127,7 +136,7 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 fn parse_hotkey(s: &str) -> Option<HotKey> {
     let parts: Vec<&str> = s.split('+').collect();
-    if parts.len()<2 {
+    if parts.len() < 2 {
         return None;
     }
     let key_str = parts.last()?;
@@ -261,59 +270,118 @@ fn create_tray_icon(tray_menu: Menu) -> Option<TrayIcon> {
         }
     }
 }
-struct Tray{
- _icon:TrayIcon,status:MenuItem,watch:CheckMenuItem,upload:MenuItem,
- recent:Submenu,links:Vec<String>
+struct Tray {
+    _icon: TrayIcon,
+    status: MenuItem,
+    watch: CheckMenuItem,
+    upload: MenuItem,
+    recent: Submenu,
+    links: Vec<String>,
 }
-impl Tray{
- fn new()->Option<Self>{
- let m=Menu::new();
- let status=MenuItem::new("剪贴板上传助手",false,None);
- let upload=MenuItem::with_id("upload","上传剪贴板",true,None);
- let watch=CheckMenuItem::with_id("watch","自动监听所有图片",true,false,None);
- let pause=Submenu::new("暂停监听",true);
- for(id,label)in [("5","5 分钟"),("15","15 分钟"),("60","1 小时"),("pause","直到手动恢复"),("resume","立即恢复")]{
- pause.append(&MenuItem::with_id(id,label,true,None)).ok()?;
- }
- let recent=Submenu::new("最近上传",true);
- recent.append(&MenuItem::new("暂无记录",false,None)).ok()?;
- m.append(&status).ok()?;m.append(&PredefinedMenuItem::separator()).ok()?;
- m.append(&upload).ok()?;m.append(&watch).ok()?;m.append(&pause).ok()?;m.append(&recent).ok()?;
- for(id,label)in [("md","复制最近 Markdown"),("history","查看历史"),("settings","设置"),("show","显示窗口"),("quit","退出")]{
- m.append(&MenuItem::with_id(id,label,true,None)).ok()?;
- }
- Some(Self{_icon:create_tray_icon(m)?,watch,status,upload,recent,links:vec![]})
- }
- fn sync(&mut self,label:&str,on:bool,valid:bool,links:Vec<String>){
- if self.watch.is_checked()!=on{self.watch.set_checked(on);}
- self.watch.set_enabled(valid);
- self.upload.set_enabled(valid);
- if self.status.text()!=label{self.status.set_text(label);}
- if self.links==links{return}
- self.links=links;
- while self.recent.remove_at(0).is_some(){}
- if self.links.is_empty(){let _=self.recent.append(&MenuItem::new("暂无记录",false,None));}
- for(i,url)in self.links.iter().enumerate(){
- let _=self.recent.append(&MenuItem::with_id(format!("link{i}"),short(url),true,None));
- }
- }
+impl Tray {
+    fn new() -> Option<Self> {
+        let m = Menu::new();
+        let status = MenuItem::new("剪贴板上传助手", false, None);
+        let upload = MenuItem::with_id("upload", "上传剪贴板", true, None);
+        let watch = CheckMenuItem::with_id("watch", "自动监听所有图片", true, false, None);
+        let pause = Submenu::new("暂停监听", true);
+        for (id, label) in [
+            ("5", "5 分钟"),
+            ("15", "15 分钟"),
+            ("60", "1 小时"),
+            ("pause", "直到手动恢复"),
+            ("resume", "立即恢复"),
+        ] {
+            pause
+                .append(&MenuItem::with_id(id, label, true, None))
+                .ok()?;
+        }
+        let recent = Submenu::new("最近上传", true);
+        recent
+            .append(&MenuItem::new("暂无记录", false, None))
+            .ok()?;
+        m.append(&status).ok()?;
+        m.append(&PredefinedMenuItem::separator()).ok()?;
+        m.append(&upload).ok()?;
+        m.append(&watch).ok()?;
+        m.append(&pause).ok()?;
+        m.append(&recent).ok()?;
+        for (id, label) in [
+            ("md", "复制最近 Markdown"),
+            ("history", "查看历史"),
+            ("settings", "设置"),
+            ("show", "显示窗口"),
+            ("quit", "退出"),
+        ] {
+            m.append(&MenuItem::with_id(id, label, true, None)).ok()?;
+        }
+        Some(Self {
+            _icon: create_tray_icon(m)?,
+            watch,
+            status,
+            upload,
+            recent,
+            links: vec![],
+        })
+    }
+    fn sync(&mut self, label: &str, on: bool, valid: bool, links: Vec<String>) {
+        if self.watch.is_checked() != on {
+            self.watch.set_checked(on);
+        }
+        self.watch.set_enabled(valid);
+        self.upload.set_enabled(valid);
+        if self.status.text() != label {
+            self.status.set_text(label);
+        }
+        if self.links == links {
+            return;
+        }
+        self.links = links;
+        while self.recent.remove_at(0).is_some() {}
+        if self.links.is_empty() {
+            let _ = self.recent.append(&MenuItem::new("暂无记录", false, None));
+        }
+        for (i, url) in self.links.iter().enumerate() {
+            let _ = self.recent.append(&MenuItem::with_id(
+                format!("link{i}"),
+                short(url),
+                true,
+                None,
+            ));
+        }
+    }
 }
-fn short(url:&str)->String{
- if url.chars().count()>50{format!("{}…",url.chars().take(47).collect::<String>())}else{url.to_owned()}
+fn short(url: &str) -> String {
+    if url.chars().count() > 50 {
+        format!("{}…", url.chars().take(47).collect::<String>())
+    } else {
+        url.to_owned()
+    }
 }
-fn events(ctx:&egui::Context)->Receiver<String>{
- let (tx,rx)=unbounded();
- let menu=ctx.clone();
- let clicks=tx.clone();
- thread::spawn(move||while let Ok(e)=MenuEvent::receiver().recv(){
- if clicks.send(e.id.0).is_err(){break}
- menu.request_repaint();
- });
- let hot=ctx.clone();
- thread::spawn(move||while let Ok(e)=GlobalHotKeyEvent::receiver().recv(){
- if e.state==HotKeyState::Pressed{if tx.send("upload".into()).is_err(){break}hot.request_repaint();}
- });
- rx
+fn events(ctx: &egui::Context) -> Receiver<String> {
+    let (tx, rx) = unbounded();
+    let menu = ctx.clone();
+    let clicks = tx.clone();
+    thread::spawn(move || {
+        while let Ok(e) = MenuEvent::receiver().recv() {
+            if clicks.send(e.id.0).is_err() {
+                break;
+            }
+            menu.request_repaint();
+        }
+    });
+    let hot = ctx.clone();
+    thread::spawn(move || {
+        while let Ok(e) = GlobalHotKeyEvent::receiver().recv() {
+            if e.state == HotKeyState::Pressed {
+                if tx.send("upload".into()).is_err() {
+                    break;
+                }
+                hot.request_repaint();
+            }
+        }
+    });
+    rx
 }
 fn main() {
     #[cfg(target_os = "macos")]
@@ -366,19 +434,41 @@ fn main() {
         }
         macos::install_events();
     }
- let mut notice=String::new();
- let cfg=Arc::new(config::load().unwrap_or_else(|e|{notice=format!("配置未加载 · {e}，原文件保留");config::Config::default()}));
- let level=cfg.logging.level.parse::<tracing::level_filters::LevelFilter>().unwrap_or(tracing::level_filters::LevelFilter::INFO);
- let _=tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).with_max_level(level).try_init();
- let _hotkey=if let Some(key)=parse_hotkey(&cfg.hotkey){
- match GlobalHotKeyManager::new().ok().filter(|m|m.register(key).is_ok()){
- Some(manager)=>Some(manager),None=>{notice="快捷键注册失败，请检查快捷键冲突".into();None}
- }
- }else{None};
- let tray=Tray::new();
- let has_tray=tray.is_some();
- #[cfg(target_os="macos")]
- if !has_tray{macos::use_regular_policy();}
+    let mut notice = String::new();
+    let cfg = Arc::new(config::load().unwrap_or_else(|e| {
+        notice = format!("配置未加载 · {e}，原文件保留");
+        config::Config::default()
+    }));
+    let level = cfg
+        .logging
+        .level
+        .parse::<tracing::level_filters::LevelFilter>()
+        .unwrap_or(tracing::level_filters::LevelFilter::INFO);
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(level)
+        .try_init();
+    let _hotkey = if let Some(key) = parse_hotkey(&cfg.hotkey) {
+        match GlobalHotKeyManager::new()
+            .ok()
+            .filter(|m| m.register(key).is_ok())
+        {
+            Some(manager) => Some(manager),
+            None => {
+                notice = "快捷键注册失败，请检查快捷键冲突".into();
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let tray = Tray::new();
+    let has_tray = tray.is_some();
+    #[cfg(target_os = "macos")]
+    if !has_tray {
+        macos::use_regular_policy();
+    }
     #[cfg(target_os = "macos")]
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -405,18 +495,28 @@ fn main() {
         }));
     }
 
- if let Err(e)=eframe::run_native("剪贴板上传工具",options,Box::new(move|cc|{
- let ctx=&cc.egui_ctx;
- #[cfg(target_os="macos")]
- {
- if has_tray&&macos::is_bundle(){macos::prepare_window();}
- macos::attach_context(ctx);
- }
- setup_fonts(ctx);
- Ok(Box::new(ui::App::new(ctx,cfg,tray,notice)))
- })){
- eprintln!("启动失败: {e}");
- #[cfg(target_os="macos")] macos::show_error(&format!("启动失败：{e}"));
- std::process::exit(1);
- }
+    if let Err(e) = eframe::run_native(
+        "剪贴板上传工具",
+        options,
+        Box::new(move |cc| {
+            let ctx = &cc.egui_ctx;
+            #[cfg(target_os = "macos")]
+            {
+                if has_tray && macos::is_bundle() {
+                    macos::prepare_window();
+                }
+                macos::attach_context(ctx);
+            }
+            setup_fonts(ctx);
+            Ok(Box::new(ui::App::new(ctx, cfg, tray, notice)))
+        }),
+    ) {
+        eprintln!("启动失败: {e}");
+        #[cfg(target_os = "macos")]
+        macos::show_error(&format!("启动失败：{e}"));
+        std::process::exit(1);
+    }
 }
+
+#[cfg(test)]
+mod tests;
