@@ -9,7 +9,7 @@ use anyhow::{ensure, Context, Result};
 use crossbeam_channel::{bounded, select_biased, unbounded, Receiver, RecvError, Sender};
 use std::{
     collections::VecDeque,
-    path::{Path,PathBuf},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -28,7 +28,7 @@ pub enum Command {
     Retry(String),
     Remove(String),
     Clear,
-    List(u64,usize,usize,String),
+    List(u64, usize, usize, String),
     Delete(Option<i64>),
     Stop,
 }
@@ -83,7 +83,7 @@ pub enum Event {
     Rows(Vec<Row>, bool),
     Notice(String),
     Refresh,
-    History(u64,Vec<Record>,Vec<String>),
+    History(u64, Vec<Record>, Vec<String>),
     Stopped(String),
 }
 struct Job {
@@ -91,7 +91,7 @@ struct Job {
     shot: Option<Snapshot>,
     target: String,
     auto: bool,
-    disk:bool,
+    disk: bool,
     attempt: usize,
     expiry: Option<Instant>,
     started: Instant,
@@ -117,7 +117,7 @@ impl Job {
             },
             target: c.target(),
             auto: s.automatic(),
-            disk:c.cache.mode=="disk",
+            disk: c.cache.mode == "disk",
             shot: Some(s),
             attempt: 0,
             expiry: None,
@@ -151,14 +151,14 @@ impl Service {
                 let _ = events.send(e);
                 ctx.request_repaint();
             };
-            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
-                let pause_path=crate::config::path()?.with_file_name("watch.pause");
-                run(c, cmd, &tell, Store::open(),&pause_path)
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let pause_path = crate::config::path()?.with_file_name("watch.pause");
+                run(c, cmd, &tell, Store::open(), &pause_path)
             }));
             match result {
-                Ok(Ok(()))=>{},
-                Ok(Err(e))=>tell(Event::Stopped(format!("后台服务已停止 · {e}"))),
-                Err(_)=>tell(Event::Stopped("后台服务异常退出，请重启服务".into())),
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tell(Event::Stopped(format!("后台服务已停止 · {e}"))),
+                Err(_) => tell(Event::Stopped("后台服务异常退出，请重启服务".into())),
             }
         });
         Self {
@@ -190,9 +190,12 @@ fn workers(epoch: Arc<AtomicU64>) -> (Sender<Work>, Receiver<Done>) {
                 let result = if generation.load(Ordering::Acquire) != job.epoch {
                     Err(Failure::Reject("配置或监听状态已变更，任务已停止".into()))
                 } else {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(||upload::send(&job.client, &job.cfg, &job.bytes, || {
-                        let _ = tx.send(Done::Processing(id.clone()));
-                    }))).unwrap_or_else(|_|Err(Failure::Unknown("上传线程异常".into())))
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        upload::send(&job.client, &job.cfg, &job.bytes, || {
+                            let _ = tx.send(Done::Processing(id.clone()));
+                        })
+                    }))
+                    .unwrap_or_else(|_| Err(Failure::Unknown("上传线程异常".into())))
                 };
                 let _ = tx.send(Done::Result(id, result));
             }
@@ -200,37 +203,46 @@ fn workers(epoch: Arc<AtomicU64>) -> (Sender<Work>, Receiver<Done>) {
     }
     (work, done)
 }
-fn retain_snapshot(j:&mut Job,c:&Config,db:Option<&Store>,state:&str) {
-    let ttl = c.cache.failed_retention_minutes.clamp(1,43200)*60;
-    j.expiry=Some(Instant::now()+Duration::from_secs(ttl));
-    if let Some(d)=db {
-        if j.disk && d.stage(&j.row.id,state,now()+ttl as i64).is_err(){
+fn retain_snapshot(j: &mut Job, c: &Config, db: Option<&Store>, state: &str) {
+    let ttl = c.cache.failed_retention_minutes.clamp(1, 43200) * 60;
+    j.expiry = Some(Instant::now() + Duration::from_secs(ttl));
+    if let Some(d) = db {
+        if j.disk && d.stage(&j.row.id, state, now() + ttl as i64).is_err() {
             j.row.message.push_str(" · 未能更新磁盘缓存");
         }
     }
 }
-fn expire(j:&mut Job,t:Instant,db:Option<&Store>)->bool {
-    if j.row.status.running() || j.expiry.is_none_or(|x|t<x) {return false;}
-    j.shot=None;
-    j.expiry=None;
-    j.row.status=Status::Expired;
-    j.row.message="原图已清理，无法重试".into();
-    if let Some(d)=db {let _=d.forget(&j.row.id);}
+fn expire(j: &mut Job, t: Instant, db: Option<&Store>) -> bool {
+    if j.row.status.running() || j.expiry.is_none_or(|x| t < x) {
+        return false;
+    }
+    j.shot = None;
+    j.expiry = None;
+    j.row.status = Status::Expired;
+    j.row.message = "原图已清理，无法重试".into();
+    if let Some(d) = db {
+        let _ = d.forget(&j.row.id);
+    }
     true
 }
-fn freeze(j:&mut Job,c:&Config,db:Option<&Store>){
-    j.row.status=Status::Frozen;
-    j.row.message=if j.target!=c.target() {"上传配置已更改，请恢复原配置或移除任务"} else {"恢复后可手动继续"}.into();
-    retain_snapshot(j,c,db,"frozen");
+fn freeze(j: &mut Job, c: &Config, db: Option<&Store>) {
+    j.row.status = Status::Frozen;
+    j.row.message = if j.target != c.target() {
+        "上传配置已更改，请恢复原配置或移除任务"
+    } else {
+        "恢复后可手动继续"
+    }
+    .into();
+    retain_snapshot(j, c, db, "frozen");
 }
-fn invalidate(jobs: &mut [Job], c: &Config, pause: bool, db:Option<&Store>) {
+fn invalidate(jobs: &mut [Job], c: &Config, pause: bool, db: Option<&Store>) {
     let target = c.target();
     for j in jobs {
         if matches!(j.row.status, Status::Queued | Status::Waiting(_))
             && j.shot.is_some()
             && (j.target != target || (pause && j.auto))
         {
-            freeze(j,c,db);
+            freeze(j, c, db);
         }
     }
 }
@@ -248,15 +260,40 @@ fn duplicate(old: &Snapshot, new: &Snapshot, elapsed: Duration, c: &Config) -> b
         && elapsed <= Duration::from_secs(c.deduplication.window_seconds)
 }
 #[derive(Default)]
-struct Recent(VecDeque<(Snapshot,Instant)>);
+struct Recent(VecDeque<(Snapshot, Instant)>);
 impl Recent {
-    fn contains(&mut self,s:&Snapshot,c:&Config)->bool {
-        self.0.retain(|(_,at)|at.elapsed()<=Duration::from_secs(c.deduplication.window_seconds.min(60)));
-        self.0.iter().any(|(old,t)|duplicate(old,s,t.elapsed(),c))
+    fn contains(&mut self, s: &Snapshot, c: &Config) -> bool {
+        self.0.retain(|(_, at)| {
+            at.elapsed() <= Duration::from_secs(c.deduplication.window_seconds.min(60))
+        });
+        for (old, t) in &mut self.0 {
+            if duplicate(old, s, t.elapsed(), c) {
+                // Pair a file-first notification with just one clipboard revision.
+                if old.source == "目录" && s.source == "自动" {
+                    old.revision = s.revision;
+                    old.source = s.source;
+                }
+                return true;
+            }
+        }
+        false
     }
-    fn remember(&mut self,s:&Snapshot) {
-        if self.0.len()>=128 {self.0.pop_front();}
-        self.0.push_back((Snapshot{data:Arc::from([]),thumb:None,hash:s.hash.clone(),width:s.width,height:s.height,source:s.source,revision:s.revision},Instant::now()));
+    fn remember(&mut self, s: &Snapshot) {
+        if self.0.len() >= 128 {
+            self.0.pop_front();
+        }
+        self.0.push_back((
+            Snapshot {
+                data: Arc::from([]),
+                thumb: None,
+                hash: s.hash.clone(),
+                width: s.width,
+                height: s.height,
+                source: s.source,
+                revision: s.revision,
+            },
+            Instant::now(),
+        ));
     }
 }
 fn run(
@@ -264,7 +301,7 @@ fn run(
     commands: Receiver<Command>,
     tell: &impl Fn(Event),
     db: Result<Store>,
-    pause_path:&Path,
+    pause_path: &Path,
 ) -> Result<()> {
     if db.is_err() {
         tell(Event::Notice("历史数据库不可用，磁盘缓存将暂停".into()));
@@ -276,11 +313,11 @@ fn run(
     let (output, shots) = bounded(1);
     thread::spawn(move || capture::listen(actions, output));
     let mut generation = 1;
-    let mut pause=Pause::load(pause_path,now()).unwrap_or_else(|_|{
+    let mut pause = Pause::load(pause_path, now()).unwrap_or_else(|_| {
         tell(Event::Notice("暂停记录异常，已暂停监听，请手动恢复".into()));
         Pause::Manual
     });
-    let mut paused=pause!=Pause::Off;
+    let mut paused = pause != Pause::Off;
     let mut valid = c.validate().is_ok();
     let mut http = upload::client(&if valid {
         (*c).clone()
@@ -288,7 +325,7 @@ fn run(
         Config::default()
     })?;
     let mut jobs: Vec<Job> = Vec::new();
-    let mut recent=Recent::default();
+    let mut recent = Recent::default();
     let mut latest = String::new();
     let mut stopping = None;
     let mut tick = Instant::now();
@@ -312,7 +349,9 @@ fn run(
                         .into();
                         j.expiry = Some(
                             Instant::now()
-                                + Duration::from_secs(row.expires.saturating_sub(now()).clamp(0,2592000) as u64),
+                                + Duration::from_secs(
+                                    row.expires.saturating_sub(now()).clamp(0, 2592000) as u64,
+                                ),
                         );
                         jobs.push(j);
                     }
@@ -333,8 +372,8 @@ fn run(
     loop {
         let t = Instant::now();
         if matches!(pause,Pause::Until(end) if now()>=end) {
-            pause=Pause::Off;
-            let _=pause.save(pause_path);
+            pause = Pause::Off;
+            let _ = pause.save(pause_path);
             paused = false;
             generation += 1;
             epoch.store(generation, Ordering::Release);
@@ -354,20 +393,21 @@ fn run(
             break;
         }
         for j in &mut jobs {
-            dirty |= expire(j,t,db.as_ref());
+            dirty |= expire(j, t, db.as_ref());
             if matches!(j.row.status,Status::Waiting(at) if t>=at) {
                 j.row.status = Status::Queued;
                 dirty = true;
             }
             if stopping.is_some()
                 || !valid
+                || !commands.is_empty()
                 || running >= c.upload.concurrency
                 || j.row.status != Status::Queued
             {
                 continue;
             }
             if j.target != c.target() || (j.auto && (paused || !c.auto_watch)) {
-                freeze(j,&c,db.as_ref());
+                freeze(j, &c, db.as_ref());
                 dirty = true;
                 continue;
             }
@@ -379,7 +419,7 @@ fn run(
             {
                 j.row.status = Status::Failed;
                 j.row.message = "无法提交持久化状态".into();
-                retain_snapshot(j,&c,db.as_ref(),"failed");
+                retain_snapshot(j, &c, db.as_ref(), "failed");
                 dirty = true;
                 continue;
             }
@@ -422,7 +462,7 @@ fn run(
                     j.expiry
                 }
             })
-            .chain(pause.remaining(now()).map(|wait|Instant::now()+wait))
+            .chain(pause.remaining(now()).map(|wait| Instant::now() + wait))
             .chain(stopping)
             .chain([tick])
             .min()
@@ -447,18 +487,30 @@ fn run(
                     let _ = input.send(Input::Stop);
                     stopping = Some(Instant::now() + Duration::from_secs(2));
                 }
-                Ok(Command::List(seq,offset,size,query))=>{
-                    if let Some(d)=&db {
-                        match d.list(offset,size,&query).and_then(|list|Ok((list,d.list(0,5,"")?))){
-                            Ok((list,top))=>tell(Event::History(seq,list,top.into_iter().filter(|r|upload::safe_link(&r.url)).map(|r|r.url).collect())),
-                            Err(_)=>tell(Event::Notice("历史读取失败".into())),
+                Ok(Command::List(seq, offset, size, query)) => {
+                    if let Some(d) = &db {
+                        match d
+                            .list(offset, size, &query)
+                            .and_then(|list| Ok((list, d.list(0, 5, "")?)))
+                        {
+                            Ok((list, top)) => tell(Event::History(
+                                seq,
+                                list,
+                                top.into_iter()
+                                    .filter(|r| upload::safe_link(&r.url))
+                                    .map(|r| r.url)
+                                    .collect(),
+                            )),
+                            Err(_) => tell(Event::Notice("历史读取失败".into())),
                         }
                     }
                 }
-                Ok(Command::Delete(id))=>{
-                    if db.as_ref().is_some_and(|d|d.delete(id).is_ok()){
+                Ok(Command::Delete(id)) => {
+                    if db.as_ref().is_some_and(|d| d.delete(id).is_ok()) {
                         tell(Event::Refresh)
-                    }else{tell(Event::Notice("历史删除失败".into()));}
+                    } else {
+                        tell(Event::Notice("历史删除失败".into()));
+                    }
                 }
                 Ok(Command::Read(p)) if valid => {
                     let _ = input.send(Input::Manual(p));
@@ -474,25 +526,31 @@ fn run(
                     c = new;
                     generation += 1;
                     epoch.store(generation, Ordering::Release);
-                    invalidate(&mut jobs, &c, paused || !c.auto_watch,db.as_ref());
+                    invalidate(&mut jobs, &c, paused || !c.auto_watch, db.as_ref());
                     configure(generation, valid, paused, &c);
                     recent.0.clear();
                     dirty = true;
                 }
                 Ok(action @ (Command::Pause(_) | Command::Resume)) => {
-                    let requested=match action {
-                        Command::Pause(Some(d))=>Pause::Until(now()+d.as_secs().min(86400) as i64),
-                        Command::Pause(None)=>Pause::Manual,
-                        _=>Pause::Off
+                    let requested = match action {
+                        Command::Pause(Some(d)) => {
+                            Pause::Until(now() + d.as_secs().min(86400) as i64)
+                        }
+                        Command::Pause(None) => Pause::Manual,
+                        _ => Pause::Off,
                     };
-                    pause=if requested.save(pause_path).is_err(){
-                        tell(Event::Notice("暂停状态写入失败，本次保持暂停。重启前请关闭自动监听".into()));
+                    pause = if requested.save(pause_path).is_err() {
+                        tell(Event::Notice(
+                            "暂停状态写入失败，本次保持暂停。重启前请关闭自动监听".into(),
+                        ));
                         Pause::Manual
-                    }else{requested};
-                    paused=pause!=Pause::Off;
+                    } else {
+                        requested
+                    };
+                    paused = pause != Pause::Off;
                     generation += 1;
                     epoch.store(generation, Ordering::Release);
-                    invalidate(&mut jobs, &c, paused,db.as_ref());
+                    invalidate(&mut jobs, &c, paused, db.as_ref());
                     configure(generation, valid, paused, &c);
                     recent.0.clear();
                     dirty = true;
@@ -502,7 +560,10 @@ fn run(
                         .iter_mut()
                         .find(|j| j.row.id == id && j.row.status.retry() && j.shot.is_some())
                     {
-                        if expire(j,Instant::now(),db.as_ref()){dirty=true;continue;}
+                        if expire(j, Instant::now(), db.as_ref()) {
+                            dirty = true;
+                            continue;
+                        }
                         if valid && j.target == c.target() && !(j.auto && (paused || !c.auto_watch))
                         {
                             j.row.status = Status::Queued;
@@ -532,10 +593,10 @@ fn run(
                 _ => tell(Event::Notice("请先保存有效的图床配置".into())),
             },
             Wake::Capture(shot) => match shot {
-                Ok(Output::Stopped)=>anyhow::bail!("图片处理线程异常退出"),
+                Ok(Output::Stopped) => anyhow::bail!("图片处理线程异常退出"),
                 Ok(Output::Error(n, e)) if n == generation => tell(Event::Notice(e)),
                 Ok(Output::Image(n, s)) if n == generation && valid && stopping.is_none() => {
-                    if recent.contains(&s,&c) {
+                    if recent.contains(&s, &c) {
                         continue;
                     }
                     let id = Uuid::new_v4().to_string();
@@ -677,8 +738,12 @@ fn run(
                         } else {
                             Status::Failed
                         };
-                        let state=if j.row.status==Status::Unknown {"sending"} else {"failed"};
-                        retain_snapshot(j,&c,db.as_ref(),state);
+                        let state = if j.row.status == Status::Unknown {
+                            "sending"
+                        } else {
+                            "failed"
+                        };
+                        retain_snapshot(j, &c, db.as_ref(), state);
                         tell(Event::Notice(j.row.message.clone()));
                     }
                 }

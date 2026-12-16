@@ -155,22 +155,39 @@ pub fn load() -> Result<Config> {
 impl Config {
     // Confirmation belongs to this exact draft. Editing the URL or payload invalidates it.
     pub fn review_key(&self, saved: &Self) -> Option<String> {
-        if self.upload_url == saved.upload_url || self.upload_url.is_empty() {return None;}
-        let carries_parameters = !self.request.query.is_empty() || !self.request.fields.is_empty()
-            || self.request.json != serde_json::json!({}) || self.upload_url.contains('?')
+        if self.upload_url == saved.upload_url || self.upload_url.is_empty() {
+            return None;
+        }
+        let carries_parameters = !self.request.query.is_empty()
+            || !self.request.fields.is_empty()
+            || self.request.json != serde_json::json!({})
+            || self.upload_url.contains('?')
             || self.imgbed != ImgBed::default();
-        let plaintext = reqwest::Url::parse(&self.upload_url).is_ok_and(|u|u.scheme()=="http");
+        let plaintext = reqwest::Url::parse(&self.upload_url).is_ok_and(|u| u.scheme() == "http");
         (plaintext || carries_parameters || self.legacy()).then(|| self.target())
     }
-    pub fn check_change(&self, saved: &Self, review:Option<&str>, replacing:bool) -> Result<()> {
-        if self.upload_url == saved.upload_url || self.upload_url.is_empty(){return Ok(());}
-        ensure!(replacing || self.credential_ref.is_none(), "目标已更改，请重新填写凭证或移除原引用");
-        ensure!(!saved.headers.iter().any(|(k,v)| {
-            self.headers.iter().any(|(name,value)|name.eq_ignore_ascii_case(k)&& value==v)
-                && (!replacing || !k.eq_ignore_ascii_case(&self.auth.header))
-        }), "目标已更改，请先移除旧请求头");
+    pub fn check_change(&self, saved: &Self, review: Option<&str>, replacing: bool) -> Result<()> {
+        if self.upload_url == saved.upload_url || self.upload_url.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            replacing || self.credential_ref.is_none(),
+            "目标已更改，请重新填写凭证或移除原引用"
+        );
+        ensure!(
+            !saved.headers.iter().any(|(k, v)| {
+                self.headers
+                    .iter()
+                    .any(|(name, value)| name.eq_ignore_ascii_case(k) && value == v)
+                    && (!replacing || !k.eq_ignore_ascii_case(&self.auth.header))
+            }),
+            "目标已更改，请先移除旧请求头"
+        );
         if let Some(key) = self.review_key(saved) {
-            ensure!(review==Some(key.as_str()),"请核对新地址、传输协议和全部附加参数，然后确认切换")
+            ensure!(
+                review == Some(key.as_str()),
+                "请核对新地址、传输协议和全部附加参数，然后确认切换"
+            )
         }
         Ok(())
     }
@@ -285,7 +302,10 @@ impl Config {
         c.auto_retry = true;
         c.deduplication = Dedup::default();
         c.watch_directory = None;
-        c.cache = Cache {mode: self.cache.mode.clone(), ..Default::default()};
+        c.cache = Cache {
+            mode: self.cache.mode.clone(),
+            ..Default::default()
+        };
         c.legacy_target()
     }
     pub fn legacy_target(&self) -> String {

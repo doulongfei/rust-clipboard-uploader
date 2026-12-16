@@ -108,15 +108,22 @@ impl Store {
     ) -> Result<()> {
         // This operation is local only. Never re-enter the HTTP worker after remote success.
         for attempt in 0..3 {
-            match self.commit_result(id,s,l,ms,history) {
+            match self.commit_result(id, s, l, ms, history) {
                 Ok(()) => return Ok(()),
-                Err(e) if attempt==2 => return Err(e),
+                Err(e) if attempt == 2 => return Err(e),
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(30 << attempt)),
             }
         }
         unreachable!()
     }
-    fn commit_result(&mut self,id:&str,s:&Snapshot,l:&Link,ms:i64,history:bool)->Result<()> {
+    fn commit_result(
+        &mut self,
+        id: &str,
+        s: &Snapshot,
+        l: &Link,
+        ms: i64,
+        history: bool,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
         if history {
             tx.execute(
@@ -207,7 +214,7 @@ impl Store {
                 id: r.get(0)?,
                 shot: s,
                 state: r.get(6)?,
-                expires:r.get(8)?,
+                expires: r.get(8)?,
                 automatic: matches!(src.as_str(), "自动" | "目录"),
             });
             left -= size;

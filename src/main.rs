@@ -1,8 +1,8 @@
 mod capture;
 mod config;
-mod pause;
 #[cfg(target_os = "macos")]
 mod macos;
+mod pause;
 mod service;
 mod storage;
 mod ui;

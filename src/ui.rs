@@ -26,10 +26,10 @@ pub struct App {
     quit: bool,
     tab: usize,
     rows: Vec<Row>,
-    history_seq:u64,
-    stopped:bool,
-    reviewed:Option<String>,
-    ready:bool,
+    history_seq: u64,
+    stopped: bool,
+    reviewed: Option<String>,
+    ready: bool,
     history: Vec<Record>,
     latest: Vec<String>,
     page: usize,
@@ -162,7 +162,10 @@ impl App {
             paused: false,
             tab: if valid { 0 } else { 3 },
             rows: vec![],
-            history_seq:0,stopped:false,reviewed:None,ready:false,
+            history_seq: 0,
+            stopped: false,
+            reviewed: None,
+            ready: false,
             history: vec![],
             page: 0,
             search: String::new(),
@@ -179,9 +182,14 @@ impl App {
         app
     }
     fn refresh(&mut self) {
-        let size=self.saved.history.page_size.clamp(1,200);
-        self.history_seq+=1;
-        self.service.send(Command::List(self.history_seq,self.page*size,size,self.search.clone()));
+        let size = self.saved.history.page_size.clamp(1, 200);
+        self.history_seq += 1;
+        self.service.send(Command::List(
+            self.history_seq,
+            self.page * size,
+            size,
+            self.search.clone(),
+        ));
     }
     fn draft_value(&self) -> Result<Config> {
         if let Some(yaml) = &self.advanced {
@@ -193,7 +201,11 @@ impl App {
     fn save(&mut self) -> Result<()> {
         let mut c = self.draft_value()?;
         c.upload_url = c.upload_url.trim().to_string();
-        c.check_change(&self.saved,self.reviewed.as_deref(),!self.secret.is_empty())?;
+        c.check_change(
+            &self.saved,
+            self.reviewed.as_deref(),
+            !self.secret.is_empty(),
+        )?;
         if !self.secret.is_empty() {
             c.headers
                 .retain(|k, _| !k.eq_ignore_ascii_case(&c.auth.header));
@@ -205,9 +217,9 @@ impl App {
         } else {
             c.auto_watch = false;
             c.headers.clear();
-            c.request=Default::default();
-            c.confirm_http=false;
-            c.confirmed_legacy_host=false;
+            c.request = Default::default();
+            c.confirm_http = false;
+            c.confirmed_legacy_host = false;
             c.credential_ref = None;
             ensure!(self.secret.is_empty(), "请先配置地址");
         }
@@ -219,7 +231,7 @@ impl App {
         c.save()?;
         self.secret.clear();
         self.valid = ready;
-        self.reviewed=None;
+        self.reviewed = None;
         self.draft = c.clone();
         self.advanced = None;
         self.saved = Arc::new(c);
@@ -249,7 +261,6 @@ impl App {
         self.draft.auto_watch = c.auto_watch;
         self.saved = Arc::new(c);
         self.service.send(Command::Apply(self.saved.clone()));
-
     }
     fn copy(&mut self, url: &str, fmt: &str) {
         self.notice = if capture::copy(&capture::formatted(fmt, url)) {
@@ -263,22 +274,22 @@ impl App {
         while let Ok(event) = self.service.rx.try_recv() {
             match event {
                 Event::Rows(rows, p) => {
-                    self.ready=true;
+                    self.ready = true;
                     self.rows = rows;
                     self.paused = p
                 }
                 Event::Notice(msg) => self.notice = msg,
                 Event::Refresh => self.refresh(),
-                Event::History(seq,rows,links)=>{
-                    if seq==self.history_seq{
+                Event::History(seq, rows, links) => {
+                    if seq == self.history_seq {
                         self.textures.clear();
-                        self.history=rows;
-                        self.latest=links;
+                        self.history = rows;
+                        self.latest = links;
                     }
                 }
-                Event::Stopped(e)=>{
-                    self.stopped=true;
-                    self.notice=e;
+                Event::Stopped(e) => {
+                    self.stopped = true;
+                    self.notice = e;
                 }
             }
         }
@@ -320,7 +331,11 @@ impl App {
         }
     }
     fn state(&self) -> &'static str {
-        if self.stopped {"服务异常"} else if !self.ready {"正在启动"} else if !self.valid {
+        if self.stopped {
+            "服务异常"
+        } else if !self.ready {
+            "正在启动"
+        } else if !self.valid {
             "待配置"
         } else if !self.saved.auto_watch {
             "手动模式"
@@ -495,7 +510,7 @@ impl App {
         if self.confirm_clear {
             ui.horizontal(|ui| {
                 if ui.button("确认清空所有页").clicked() {
-                    self.page=0;
+                    self.page = 0;
                     self.service.send(Command::Delete(None));
                     self.confirm_clear = false;
                 }
@@ -547,12 +562,17 @@ impl App {
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
-        let change=self.draft_value().ok().and_then(|c|c.review_key(&self.saved).map(|key|(key,c.host())));
-        if let Some((key,host))=change {
-            let mut checked=self.reviewed.as_ref()==Some(&key);
+        let change = self
+            .draft_value()
+            .ok()
+            .and_then(|c| c.review_key(&self.saved).map(|key| (key, c.host())));
+        if let Some((key, host)) = change {
+            let mut checked = self.reviewed.as_ref() == Some(&key);
             ui.checkbox(&mut checked,format!("已核对协议和旧凭证，确认向 {host} 发送图片和所有附加参数（含 URL、表单与 JSON）"));
-            self.reviewed=checked.then_some(key);
-        } else {self.reviewed=None;}
+            self.reviewed = checked.then_some(key);
+        } else {
+            self.reviewed = None;
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add(button("保存设置", accent(&self.draft.accent_color)))
@@ -984,12 +1004,12 @@ impl eframe::App for App {
                 ui.colored_label(color, &label);
                 ui.separator();
                 ui.label(&self.notice);
-                if self.stopped && ui.button("重启后台服务").clicked(){
+                if self.stopped && ui.button("重启后台服务").clicked() {
                     self.service.shutdown();
-                    self.ready=false;
-                    self.stopped=false;
-                    self.service=Service::start(self.saved.clone(),ctx.clone());
-                    self.notice="正在重启，内存任务不会恢复".into();
+                    self.ready = false;
+                    self.stopped = false;
+                    self.service = Service::start(self.saved.clone(), ctx.clone());
+                    self.notice = "正在重启，内存任务不会恢复".into();
                     self.refresh();
                 }
             });
