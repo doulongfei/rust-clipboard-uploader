@@ -30,4 +30,9 @@ jobs:
           key: aarch64-apple-darwin
       - run: cargo check --locked --target aarch64-apple-darwin
       - run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
-      - run: cargo test --locked --target aarch64-apple-darwin -- --nocapture
+      - if: always()
+        run: cargo test --locked --target aarch64-apple-darwin -- --nocapture
+      - name: Measure isolated PNG path
+        run: |
+          binary=$(cargo test --locked --target aarch64-apple-darwin --no-run --message-format=json | python3 -c 'import json,sys; print(next(r["executable"] for r in map(json.loads,sys.stdin) if r.get("executable") and r.get("profile",{}).get("test")))')
+          /usr/bin/time -l "$binary" --ignored --exact capture::tests::png_4k_8k --nocapture

@@ -289,3 +289,86 @@ fn local_http_failures() {
         Err(Unknown(_))
     ));
 }
+
+#[test]
+fn imgbed_expiry_preserves_milliseconds() {
+    let mut c=target();
+    c.provider="imgbed".into();
+    for body in [r#"{"url":"https://cdn.example/a","expiresAt":1800000000123}"#,r#"[{"src":"/file/a","expiresAt":"1800000000123"}]"#] {
+        assert_eq!(upload::parse(&c,body).unwrap().expires_at,"1800000000123");
+    }
+    assert_eq!(upload::parse(&c,r#"{"src":"/file/a","expiresAt":null}"#).unwrap().expires_at,"");
+}
+
+#[test]
+fn changing_upload_destination_requires_fresh_approval() {
+    let mut old=target();
+    old.request.query.insert("key".into(),"dummy".into());
+    let mut other=old.clone();
+    other.upload_url="https://second.example/upload".into();
+    assert!(other.check_change(&old,None,false).is_err());
+    let approval=other.review_key(&old).unwrap();
+    other.check_change(&old,Some(&approval),false).unwrap();
+    other.request.fields.insert("token".into(),"test".into());
+    assert!(other.check_change(&old,Some(&approval),false).is_err());
+    other.request.json=serde_json::json!({"auth":{"token":"other"}});
+    let key=other.review_key(&old);
+    other.credential_ref=Some("old-token".into());
+    assert!(other.check_change(&old,key.as_deref(),false).is_err());
+    let mut old=target();
+    old.confirm_http=true;
+    let mut next=old.clone();
+    next.upload_url="http://example.org/upload".into();
+    assert!(next.check_change(&old,None,false).is_err());
+    old.headers.insert("X-Token".into(),"test".into());
+    next.headers.insert("x-token".into(),"test".into());
+    assert!(next.check_change(&old,next.review_key(&old).as_deref(),false).is_err());
+}
+#[test]
+fn runtime_settings_do_not_change_destination() {
+    let c=target();
+    let mut updated=c.clone();
+    updated.upload.concurrency=4;
+    updated.auto_retry=false;
+    updated.cache.failed_retention_minutes=4;
+    updated.deduplication.enabled=false;
+    assert_eq!(updated.target(),c.target());
+    updated.auth.header="X-Api-Key".into();
+    assert_ne!(updated.target(),c.target());
+}
+#[test]
+fn sqlite_lock_retries_only_local_commit_and_read_only_fails_cleanly(){
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("history.db");
+    let mut db=Store::at(&path).unwrap();
+    let lock=rusqlite::Connection::open(&path).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release=thread::spawn(move||{
+        thread::sleep(Duration::from_millis(190));
+        lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let s=Snapshot::new(vec![1,2,3],1,1,"手动");
+    let link=upload::Link{url:"https://example.org/1".into(),..Default::default()};
+    db.finish("one",&s,&link,1,true).unwrap();
+    release.join().unwrap();
+    db.0.execute_batch("PRAGMA query_only=ON").unwrap();
+    assert!(db.finish("two",&s,&link,1,true).is_err());
+    assert_eq!(db.list(0,10,"").unwrap().len(),1);
+}
+
+#[test]
+fn disk_restore_keeps_expiry_and_recognizes_v150_digest(){
+    let dir=tempfile::tempdir().unwrap();
+    let db=Store::at(&dir.path().join("history.db")).unwrap();
+    let mut c=target();
+    c.cache.mode="disk".into();
+    c.upload.concurrency=4;
+    let s=Snapshot::new(vec![1;32],2,4,"目录");
+    db.cache(&c,"a",&s).unwrap();
+    db.0.execute("UPDATE pending SET target=?1",[c.legacy_target()]).unwrap();
+    let deadline=storage::now()+60;
+    db.stage("a","frozen",deadline).unwrap();
+    assert_eq!(db.restore(&c).unwrap()[0].expires,deadline);
+    db.stage("a","frozen",storage::now()-1).unwrap();
+    assert!(db.restore(&c).unwrap().is_empty());
+}

@@ -484,3 +484,36 @@ fn emit(tx: &Sender<Output>, n: u64, result: Result<Snapshot>) {
         Err(e) => Output::Error(n, e.to_string()),
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn corrupt_png_rejected_before_fast_path() {
+        let bytes=encode(&DynamicImage::new_rgba8(4,4),ImageFormat::Png).unwrap();
+        let mut broken=bytes.clone();
+        broken[35]^=1;
+        assert!(prepare(&Config::default(),broken,"测试").is_err());
+        assert!(prepare(&Config::default(),bytes[..bytes.len()-8].to_vec(),"测试").is_err());
+    }
+    #[test]
+    fn processing_panic_is_visible(){
+        let (tx,rx)=bounded(1);
+        supervise(tx,|_|panic!("simulated processor exit"));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(3)),Ok(Output::Stopped)));
+    }
+    #[test]
+    #[ignore="run separately to measure native peak memory"]
+    fn png_4k_8k() {
+        for (w,h) in [(3840,2160),(7680,4320)]{
+            let bytes=encode(&DynamicImage::new_rgba8(w,h),ImageFormat::Png).unwrap();
+            let started=Instant::now();
+            for _ in 0..4{
+                let s=prepare(&Config::default(),bytes.clone(),"测试").unwrap();
+                assert_eq!((s.width,s.height),(w,h));
+                assert_eq!(&*s.data,bytes);
+            }
+            eprintln!("PNG x4 {w}x{h} {:?}",started.elapsed());
+        }
+    }
+}
