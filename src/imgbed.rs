@@ -180,7 +180,15 @@ pub fn validate(c: &Config) -> Result<()> {
         ensure!(
             !matches!(
                 key.as_ref(),
-                "chunked" | "merge" | "cleanup" | "initChunked" | "uploadId" | "totalChunks" | "sha256" | "file" | "url"
+                "chunked"
+                    | "merge"
+                    | "cleanup"
+                    | "initChunked"
+                    | "uploadId"
+                    | "totalChunks"
+                    | "sha256"
+                    | "file"
+                    | "url"
             ),
             "单图上传不能包含分片或清理参数"
         );
@@ -246,7 +254,10 @@ pub fn validate(c: &Config) -> Result<()> {
         !p.follow_instance || p.instance.is_empty(),
         "实例设置有冲突"
     );
-    ensure!(!p.follow_instance || b.upload_channel=="web","固定渠道不能沿用网页实例");
+    ensure!(
+        !p.follow_instance || b.upload_channel == "web",
+        "固定渠道不能沿用网页实例"
+    );
     ensure!(!p.instance.chars().any(char::is_control), "无效渠道实例");
     ensure!(
         matches!(p.naming.as_str(), "" | "server" | "web" | "legacy:ai")
@@ -294,17 +305,21 @@ impl Default for Plan {
 }
 
 // Only a preserved PNG can contain an animation after capture and encoding.
-pub fn animated_png(data:&[u8])->bool {
-    let Some(mut rest)=data.strip_prefix(b"\x89PNG\r\n\x1a\n") else {return false};
-    while rest.len()>=12 {
+pub fn animated_png(data: &[u8]) -> bool {
+    let Some(mut rest) = data.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    while rest.len() >= 12 {
         match &rest[4..8] {
-            b"acTL"=>return true,
-            b"IDAT"|b"IEND"=>return false,
-            _=>{}
+            b"acTL" => return true,
+            b"IDAT" | b"IEND" => return false,
+            _ => {}
         }
-        let size=u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
-        let Some(next)=rest.get(size.saturating_add(12)..) else {return false};
-        rest=next;
+        let size = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let Some(next) = rest.get(size.saturating_add(12)..) else {
+            return false;
+        };
+        rest = next;
     }
     false
 }
@@ -350,7 +365,10 @@ pub fn resolve(c: &Config, catalog: &Catalog, month: &str, bytes: usize) -> Resu
         out.insert("channelName".into(), instance.into());
     }
     let folder = if p.follow_folder {
-        web()?.default_upload_folder.as_deref().context("网页目录未知，请选择根目录或指定目录")?
+        web()?
+            .default_upload_folder
+            .as_deref()
+            .context("网页目录未知，请选择根目录或指定目录")?
     } else {
         &b.upload_folder
     };
@@ -464,10 +482,10 @@ pub fn verify_pinned(params: &Pairs, catalog: &Catalog) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
-    fn config()->Config {
+    fn config() -> Config {
         crate::config::parse("provider: imgbed\nupload_url: https://img.example.org\nimgbed:\n  upload_channel: telegram\n  policy: {}").unwrap()
     }
-    fn info()->Catalog {
+    fn info() -> Catalog {
         Catalog{
             defaults:Some(serde_json::from_value(json!({"defaultUploadChannel":"s3","defaultChannelName":"one","defaultUploadFolder":"wall","defaultUploadNameType":"short","aiAutoNameOnUpload":true,"fileExpiry":{"enabled":true,"allowCustom":true,"options":["1d","7d"],"defaultExpire":"7d"}})).unwrap()),
             channels:Some(channels(&json!({"telegram":[{"name":"tg"}],"s3":[{"name":"one"},{"name":"two"}],"webdav":[]})).unwrap()),
@@ -477,73 +495,106 @@ mod tests {
 
     #[test]
     fn naming_tracks_server_or_explicit_fallback() {
-        let mut c=config();
-        assert_eq!(c.upload_url,"https://img.example.org/upload");
-        assert!(c==crate::config::parse(&serde_yaml::to_string(&c).unwrap()).unwrap());
-        for (mode,expected,auto) in [("server","",false),("web","short",true),("default","default",true),("origin","origin",true),("index","index",true),("short","short",true),("legacy:origin","origin",false),("legacy:ai","ai",false)] {
-            c.imgbed.policy.as_mut().unwrap().naming=mode.into();
-            let out=resolve(&c,&info(),"2026/12",1).unwrap();
-            assert_eq!(out.get("uploadNameType").map_or("",String::as_str),expected);
-            assert_eq!(out.contains_key("namingPolicy"),auto);
+        let mut c = config();
+        assert_eq!(c.upload_url, "https://img.example.org/upload");
+        assert!(c == crate::config::parse(&serde_yaml::to_string(&c).unwrap()).unwrap());
+        for (mode, expected, auto) in [
+            ("server", "", false),
+            ("web", "short", true),
+            ("default", "default", true),
+            ("origin", "origin", true),
+            ("index", "index", true),
+            ("short", "short", true),
+            ("legacy:origin", "origin", false),
+            ("legacy:ai", "ai", false),
+        ] {
+            c.imgbed.policy.as_mut().unwrap().naming = mode.into();
+            let out = resolve(&c, &info(), "2026/12", 1).unwrap();
+            assert_eq!(
+                out.get("uploadNameType").map_or("", String::as_str),
+                expected
+            );
+            assert_eq!(out.contains_key("namingPolicy"), auto);
         }
     }
 
     #[test]
     fn web_defaults_and_revoked_permissions() {
-        let mut c=config();
-        c.imgbed.upload_channel="web".into();
-        let p=c.imgbed.policy.as_mut().unwrap();
-        p.follow_instance=true;
-        p.follow_folder=true;
-        p.expire="1d".into();
-        assert!(resolve(&c,&Catalog::default(),"",1).is_err());
-        let mut site=info();
-        let out=resolve(&c,&site,"",1).unwrap();
-        assert_eq!(out["uploadChannel"],"s3");
-        assert_eq!(out["uploadFolder"],"wall");
-        assert_eq!(out["channelName"],"one");
-        assert_eq!(out["expire"],"1d");
+        let mut c = config();
+        c.imgbed.upload_channel = "web".into();
+        let p = c.imgbed.policy.as_mut().unwrap();
+        p.follow_instance = true;
+        p.follow_folder = true;
+        p.expire = "1d".into();
+        assert!(resolve(&c, &Catalog::default(), "", 1).is_err());
+        let mut site = info();
+        let out = resolve(&c, &site, "", 1).unwrap();
+        assert_eq!(out["uploadChannel"], "s3");
+        assert_eq!(out["uploadFolder"], "wall");
+        assert_eq!(out["channelName"], "one");
+        assert_eq!(out["expire"], "1d");
         assert!(!out.contains_key("serverCompress"));
-        site.defaults.as_mut().unwrap().file_expiry.as_mut().unwrap().allow_custom=false;
-        assert!(verify_pinned(&out,&site).is_err());
-        assert!(resolve(&c,&site,"",1).is_err());
-        let mut site=info();
-        site.channels.as_mut().unwrap().get_mut("s3").unwrap().remove(0);
-        assert!(resolve(&c,&site,"",1).is_err());
-        assert!(verify_pinned(&out,&site).is_err());
-        site.defaults.as_mut().unwrap().default_upload_channel=None;
-        assert!(resolve(&c,&site,"",1).is_err());
+        site.defaults
+            .as_mut()
+            .unwrap()
+            .file_expiry
+            .as_mut()
+            .unwrap()
+            .allow_custom = false;
+        assert!(verify_pinned(&out, &site).is_err());
+        assert!(resolve(&c, &site, "", 1).is_err());
+        let mut site = info();
+        site.channels
+            .as_mut()
+            .unwrap()
+            .get_mut("s3")
+            .unwrap()
+            .remove(0);
+        assert!(resolve(&c, &site, "", 1).is_err());
+        assert!(verify_pinned(&out, &site).is_err());
+        site.defaults.as_mut().unwrap().default_upload_channel = None;
+        assert!(resolve(&c, &site, "", 1).is_err());
     }
 
     #[test]
     fn manual_fallback_empty_list_and_compression() {
-        let mut c=config();
-        let mut site=Catalog::default();
-        let out=resolve(&c,&site,"",1).unwrap();
+        let mut c = config();
+        let mut site = Catalog::default();
+        let out = resolve(&c, &site, "", 1).unwrap();
         assert!(!out.contains_key("uploadFolder"));
-        c.imgbed.policy.as_mut().unwrap().compress=true;
-        assert_eq!(resolve(&c,&site,"",1).unwrap()["serverCompress"],"true");
-        assert_eq!(resolve(&c,&site,"",10*1024*1024).unwrap()["serverCompress"],"false");
+        c.imgbed.policy.as_mut().unwrap().compress = true;
+        assert_eq!(resolve(&c, &site, "", 1).unwrap()["serverCompress"], "true");
+        assert_eq!(
+            resolve(&c, &site, "", 10 * 1024 * 1024).unwrap()["serverCompress"],
+            "false"
+        );
         assert!(animated_png(b"\x89PNG\r\n\x1a\n\0\0\0\x08acTL1234"));
         assert!(!animated_png(b"\x89PNG\r\n\x1a\n\0\0\0\x08IDATacTL"));
-        site.channels=Some(channels(&json!({"telegram":[]})).unwrap());
-        assert!(resolve(&c,&site,"",1).is_err());
+        site.channels = Some(channels(&json!({"telegram":[]})).unwrap());
+        assert!(resolve(&c, &site, "", 1).is_err());
         assert!(channels(&json!({"error":"Unauthorized"})).is_err());
     }
 
     #[test]
     fn reserved_input_is_rejected() {
-        for query in ["uploadChannel=external","authCode=test","merge=true","uploadFolder=test","initChunked=true","sha256=test"]{
-            let mut c=config();
+        for query in [
+            "uploadChannel=external",
+            "authCode=test",
+            "merge=true",
+            "uploadFolder=test",
+            "initChunked=true",
+            "sha256=test",
+        ] {
+            let mut c = config();
             c.upload_url.push('?');
             c.upload_url.push_str(query);
             assert!(c.validate().is_err());
         }
-        let mut c=config();
-        c.imgbed.upload_folder="../a".into();
+        let mut c = config();
+        c.imgbed.upload_folder = "../a".into();
         assert!(c.validate().is_err());
         c.imgbed.upload_folder.clear();
-        c.request.fields.insert("sha256".into(),"fixed".into());
+        c.request.fields.insert("sha256".into(), "fixed".into());
         assert!(c.validate().is_err());
     }
 }

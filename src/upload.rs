@@ -266,10 +266,20 @@ pub fn parse(c: &Config, text: &str) -> Result<Link> {
         } else {
             ""
         };
-        let url = [primary, if c.provider=="imgbed"{&original_url}else{""}, url, source.as_str(), public]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .context("响应缺少有效链接")?;
+        let url = [
+            primary,
+            if c.provider == "imgbed" {
+                &original_url
+            } else {
+                ""
+            },
+            url,
+            source.as_str(),
+            public,
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .context("响应缺少有效链接")?;
         return Ok(Link {
             url: url.into(),
             original_url,

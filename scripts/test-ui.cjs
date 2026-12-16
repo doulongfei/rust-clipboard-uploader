@@ -3,7 +3,7 @@ const code=['icons','settings','imgbed','app'].map(file=>fs.readFileSync('web/'+
 let nodes={};
 function elem(k){return nodes[k]??={id:k.slice(1),dataset:{},innerHTML:'',addEventListener(){},style:{setProperty(){},removeProperty(){}},append(){},remove(){},scrollTop:0,classList:{toggle(){},remove(){},add(){}},showModal(){this.open=true},close(){this.open=false},getBoundingClientRect(){return {width:80,height:24,right:1000,top:560,bottom:584,left:920}},contains(){return false}}}
 const document=elem('document');document.body=elem('body');document.documentElement=elem('root');document.querySelector=elem;document.createElement=elem;
-const ctx={elem,document,URL,window:elem('window'),innerWidth:1440,innerHeight:900,matchMedia:()=>({matches:false}),setTimeout(){},clearTimeout(){},setInterval(){},clearInterval(){},console,assert,saveFile:(file,value)=>fs.writeFileSync(file,value)};
+const ctx={elem,document,URL,window:elem('window'),innerWidth:1440,innerHeight:900,matchMedia:()=>({matches:false}),setTimeout(){},clearTimeout(){},setInterval(){},clearInterval(){},console,assert};
 vm.createContext(ctx)
 let sent=[];ctx.sent=sent;ctx.window.webkit={messageHandlers:{clipboard:{postMessage:x=>sent.push(x)}}};
 document.querySelectorAll=()=>[];ctx.matchMedia=()=>({matches:false,addEventListener(){}});
@@ -76,4 +76,45 @@ handle('reparse:abc');assert.equal(sent.at(-1).action,'reparse');
 assert(taskRow({id:'x',state:'解析失败'}).includes('reparse:x'));
 assert(!taskRow({id:'x',state:'解析失败'}).includes('retry:x'));
 console.log("PASS: legacy mode, import, authCode header, API deduplication, compression, same-origin previews and reparse action");
+
+receivePacket({config:rich,reset:true,valid:true,navigate:3});
+draft.headers=[['X-Private','private-fake-123']];
+handle('provider:imgBed');
+assert(!draft.key && !draft.address && !draft.compress && !draft.failover);
+draft.address='https://img.example.com';
+const isolated=configuration();
+assert.equal(isolated.upload_url,initial.upload_url);
+assert.equal(isolated.response_map,null);
+assert.deepEqual(isolated.request.json,{});
+assert.deepEqual(isolated.headers,{});
+handle('provider:通用 HTTP');
+assert(draft.key);
+assert.equal(configuration().headers['X-Private'],'private-fake-123');
+assert.deepEqual(configuration().response_map,map);
+handle('provider:imgBed');
+assert.equal(draft.address,'https://img.example.com');
+draft.address=initial.upload_url+'?uploadFolder=a&uploadFolder=b&authCode=private-fake-123';
+assert(!providers().includes('private-fake-123'));
+handle('extractBed');handle('close');
+assert(draft.address.includes('uploadFolder=b'));
+handle('extractBed');elem('#import-uploadFolder').value='1';handle('applyBedImport');
+assert.equal(draft.folder,'b');
+assert(!JSON.stringify(configuration()).includes('private-fake-123'));
+receivePacket({config:migrated,reset:true,valid:true,navigate:3});
+draft.folder='unfinished';changed();
+receivePacket({catalog:{checked:'11:03',channels:{telegram:['A','B'],s3:['only']},defaults:{
+  aiAutoNameOnUpload:true,aiAutoTagOnUpload:false,defaultUploadChannel:'s3',
+  fileExpiry:{enabled:true,allowCustom:true,options:['7d','forever']}}}});
+assert.equal(draft.folder,'unfinished');
+assert(providers().includes('命名 已启用'));
+assert(providers().includes('7 天'));
+assert(!providers().includes('aiNaming'));
+draft.channel='web';draft.followInstance=true;
+assert(!providers().includes('data-act="toggle:compress"'));
+assert(destination().includes('S3'));
+const remote={...entry,url:'https://cdn.example.com/a',preview:'https://img.example.com/file/a'};
+assert(previewable(remote));
+assert(!previewable({...remote,expires:'123'}));
+assert(!previewable({...remote,preview:'https://another.example.com/file/a'}));
+console.log("PASS: draft isolation, import cancellation, conflict resolution, live metadata and expiry");
 `,ctx)

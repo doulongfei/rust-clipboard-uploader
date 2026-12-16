@@ -301,6 +301,7 @@ impl App {
                     let empty = crate::imgbed::Catalog::default();
                     let catalog = if c.upload_url == self.saved.upload_url
                         && c.credential_ref == self.saved.credential_ref
+                        && c.auth == self.saved.auth
                         && msg["replace"] != true
                     {
                         self.catalog.as_deref().unwrap_or(&empty)
@@ -322,14 +323,7 @@ impl App {
             }
             "yaml" => {
                 let config = decode(&msg["config"])?;
-                ensure!(
-                    config.headers.is_empty()
-                        && config.request.fields.is_empty()
-                        && !config.upload_url.contains('?')
-                        && (config.provider == "imgbed" || config.request.query.is_empty()),
-                    "地址或附加参数可能含凭证，请先移至钥匙串或移除后再打开 YAML"
-                );
-                publish(json!({"yaml":serde_yaml::to_string(&config)?}));
+                publish(json!({"yaml":config.editable_yaml()?}));
             }
             "import" => publish(json!({"draft":config::parse(text(msg, "yaml")?)?})),
             "save" => self.save_desktop(msg)?,

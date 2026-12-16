@@ -447,9 +447,9 @@ fn run(
                 let resolved = if let Some(params) = &j.plan.params {
                     imgbed::verify_pinned(params, catalog).map(|_| params.clone())
                 } else {
-                    imgbed::resolve(&c, catalog, &j.plan.month, s.data.len()).map(|mut params|{
+                    imgbed::resolve(&c, catalog, &j.plan.month, s.data.len()).map(|mut params| {
                         if params.contains_key("serverCompress") && imgbed::animated_png(&s.data) {
-                            params.insert("serverCompress".into(),"false".into());
+                            params.insert("serverCompress".into(), "false".into());
                         }
                         params
                     })

@@ -239,9 +239,9 @@ fn local(mut c: Config, code: u16, body: &str) -> (Result<upload::Link, upload::
         stream.write_all(payload.as_bytes()).unwrap();
         String::from_utf8(b).unwrap()
     });
-    let mut plan=imgbed::Plan::default();
-    if c.imgbed.policy.is_some(){
-        plan.params=Some(imgbed::resolve(&c,&Default::default(),&plan.month,10).unwrap());
+    let mut plan = imgbed::Plan::default();
+    if c.imgbed.policy.is_some() {
+        plan.params = Some(imgbed::resolve(&c, &Default::default(), &plan.month, 10).unwrap());
     }
     let v = upload::send(
         &upload::client(&c).unwrap(),
@@ -429,27 +429,33 @@ fn relative_file_links_use_origin_without_upload_query() {
 }
 
 fn bed_target() -> Config {
-    let mut c=target();
-    c.provider="imgbed".into();
-    c.imgbed.upload_channel="telegram".into();
-    c.imgbed.policy=Some(Default::default());
+    let mut c = target();
+    c.provider = "imgbed".into();
+    c.imgbed.upload_channel = "telegram".into();
+    c.imgbed.policy = Some(Default::default());
     c
 }
 
 #[test]
 fn bed_wire_contract_and_hf_content_digest() {
-    let mut c=bed_target();
-    c.imgbed.upload_folder="workbook".into();
-    let (link,wire)=local(c.clone(),200,r#"{"src":"/file/test.png"}"#);
+    let mut c = bed_target();
+    c.imgbed.upload_folder = "workbook".into();
+    let (link, wire) = local(c.clone(), 200, r#"{"src":"/file/test.png"}"#);
     assert!(link.is_ok());
-    let line=wire.lines().next().unwrap();
-    for field in ["uploadFolder=workbook","uploadChannel=telegram","autoRetry=false","serverCompress=false","responseFormat=object"] {
-        assert_eq!(line.matches(field).count(),1);
+    let line = wire.lines().next().unwrap();
+    for field in [
+        "uploadFolder=workbook",
+        "uploadChannel=telegram",
+        "autoRetry=false",
+        "serverCompress=false",
+        "responseFormat=object",
+    ] {
+        assert_eq!(line.matches(field).count(), 1);
     }
     assert!(!line.contains("namingPolicy"));
     assert!(wire.contains("name=\"file\""));
-    c.imgbed.upload_channel="huggingface".into();
-    let (link,wire)=local(c,200,r#"[{"src":"/file/test.png"}]"#);
+    c.imgbed.upload_channel = "huggingface".into();
+    let (link, wire) = local(c, 200, r#"[{"src":"/file/test.png"}]"#);
     assert!(link.is_ok());
     assert!(!wire.contains("serverCompress"));
     assert!(wire.contains("name=\"sha256\""));
@@ -458,48 +464,70 @@ fn bed_wire_contract_and_hf_content_digest() {
 
 #[test]
 fn bed_origin_preview_survives_public_copy_and_reopen() {
-    let mut c=bed_target();
-    c.imgbed.prefer_public_url=true;
+    let mut c = bed_target();
+    c.imgbed.prefer_public_url = true;
     let link=upload::parse(&c,r#"{"src":"/file/a","url":"https://elsewhere.example/a","publicUrl":"https://cdn.example/a","expiresAt":123}"#).unwrap();
-    assert_eq!(link.url,"https://cdn.example/a");
-    assert_eq!(link.original_url,"https://upload.example.com/file/a");
+    assert_eq!(link.url, "https://cdn.example/a");
+    assert_eq!(link.original_url, "https://upload.example.com/file/a");
     assert!(link.expired());
-    let dir=tempfile::tempdir().unwrap();
-    let path=dir.path().join("history.db");
-    let mut db=Store::at(&path).unwrap();
-    let s=Snapshot::new(vec![1,2],1,1,"手动");
-    db.finish("abc",&s,&link,1,true).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut db = Store::at(&path).unwrap();
+    let s = Snapshot::new(vec![1, 2], 1, 1, "手动");
+    db.finish("abc", &s, &link, 1, true).unwrap();
     drop(db);
-    let record=Store::at(&path).unwrap().list(0,1,"").unwrap().remove(0);
-    assert_eq!(record.link.original_url,link.original_url);
+    let record = Store::at(&path).unwrap().list(0, 1, "").unwrap().remove(0);
+    assert_eq!(record.link.original_url, link.original_url);
     assert!(record.thumb.is_none());
-    let mut selected=record.url;
-    c.imgbed.prefer_public_url=false;
-    record.link.select(&c,&mut selected);
-    assert_eq!(selected,link.original_url);
-    c.imgbed.prefer_public_url=true;
-    let fallback=upload::parse(&c,r#"{"src":"/file/a","publicUrl":"javascript:alert(1)"}"#).unwrap();
-    assert_eq!(fallback.url,selected);
+    let mut selected = record.url;
+    c.imgbed.prefer_public_url = false;
+    record.link.select(&c, &mut selected);
+    assert_eq!(selected, link.original_url);
+    c.imgbed.prefer_public_url = true;
+    let fallback =
+        upload::parse(&c, r#"{"src":"/file/a","publicUrl":"javascript:alert(1)"}"#).unwrap();
+    assert_eq!(fallback.url, selected);
 }
 
 #[test]
 fn bed_resumes_original_path_without_copying_credentials() {
-    let mut c=bed_target();
-    c.cache.mode="disk".into();
-    c.imgbed.upload_folder="项目".into();
-    c.imgbed.auto_date_folder=true;
-    let dir=tempfile::tempdir().unwrap();
-    let path=dir.path().join("history.db");
-    let db=Store::at(&path).unwrap();
-    let mut shot=Snapshot::new(vec![10,20],1,1,"手动");
-    shot.plan.month="2026/12".into();
-    db.cache(&c,"same",&shot).unwrap();
-    shot.plan.params=Some(imgbed::resolve(&c,&Default::default(),&shot.plan.month,2).unwrap());
-    db.save_plan("same",&shot.plan).unwrap();
+    let mut c = bed_target();
+    c.cache.mode = "disk".into();
+    c.imgbed.upload_folder = "项目".into();
+    c.imgbed.auto_date_folder = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = Store::at(&path).unwrap();
+    let mut shot = Snapshot::new(vec![10, 20], 1, 1, "手动");
+    shot.plan.month = "2026/12".into();
+    db.cache(&c, "same", &shot).unwrap();
+    shot.plan.params = Some(imgbed::resolve(&c, &Default::default(), &shot.plan.month, 2).unwrap());
+    db.save_plan("same", &shot.plan).unwrap();
     drop(db);
-    let plan=Store::at(&path).unwrap().restore(&c).unwrap().remove(0).shot.plan;
-    assert_eq!(plan.month,"2026/12");
-    let url=upload::planned_endpoint(&c,&plan).unwrap();
-    assert!(url.query_pairs().any(|(k,v)|k=="uploadFolder" && v=="项目/2026/12"));
+    let plan = Store::at(&path)
+        .unwrap()
+        .restore(&c)
+        .unwrap()
+        .remove(0)
+        .shot
+        .plan;
+    assert_eq!(plan.month, "2026/12");
+    let url = upload::planned_endpoint(&c, &plan).unwrap();
+    assert!(url
+        .query_pairs()
+        .any(|(k, v)| k == "uploadFolder" && v == "项目/2026/12"));
     assert!(!url.as_str().contains("%25"));
+}
+
+#[test]
+fn raw_editor_rejects_inline_credentials() {
+    let mut c = bed_target();
+    assert!(c.editable_yaml().is_ok());
+    c.upload_url.push_str("?authCode=dummy");
+    assert!(c.editable_yaml().is_err());
+    let mut c = target();
+    c.request.json = serde_json::json!({"data":[{"apiKey":"dummy"}]});
+    assert!(c.editable_yaml().is_err());
+    c.request.json = serde_json::json!({"data":{"folder":"notes"}});
+    assert!(c.editable_yaml().is_ok());
 }

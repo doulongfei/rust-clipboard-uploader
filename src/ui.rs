@@ -676,6 +676,14 @@ impl App {
                     c.auth = Default::default();
                     c.credential_ref = None;
                     c.imgbed = Default::default();
+                    if c.provider == "imgbed" {
+                        c.imgbed.upload_channel = "telegram".into();
+                        c.imgbed.policy = Some(crate::imgbed::Policy {
+                            naming: "server".into(),
+                            preserve_name: true,
+                            ..Default::default()
+                        });
+                    }
                     c.upload_url.clear();
                     self.secret.clear();
                     c.method = "POST".into();
@@ -684,12 +692,12 @@ impl App {
                     c.response = None;
                     c.response_map = None;
                 }
-                field(
-                    ui,
-                    "上传地址",
-                    &mut c.upload_url,
-                    "https://img.example.com/upload",
-                );
+                ui.label("上传地址");
+                let mask = c.upload_url.contains('?');
+                ui.add(egui::TextEdit::singleline(&mut c.upload_url)
+                    .password(mask)
+                    .hint_text("https://img.example.com/upload")
+                    .desired_width(f32::INFINITY));
                 if c.legacy() {
                     ui.checkbox(
                         &mut c.confirmed_legacy_host,
@@ -704,6 +712,7 @@ impl App {
                 }
                 if c.provider == "imgbed" {
                     field(ui, "上传目录", &mut c.imgbed.upload_folder, "screenshots");
+                    let previous = c.imgbed.upload_channel.clone();
                     field(
                         ui,
                         "存储渠道",
@@ -724,6 +733,11 @@ impl App {
                         ));
                     }
                     if let Some(policy) = &mut c.imgbed.policy {
+                        if previous != c.imgbed.upload_channel {
+                            policy.instance.clear();
+                            policy.follow_instance = c.imgbed.upload_channel == "web";
+                            policy.compress = false;
+                        }
                         ui.checkbox(&mut policy.follow_folder, "跟随网页目录");
                         if policy.follow_folder {
                             c.imgbed.upload_folder.clear();
@@ -851,7 +865,10 @@ impl App {
                     }
                 }
                 if ui.button("编辑完整 YAML 草稿").clicked() {
-                    self.advanced = serde_yaml::to_string(&c).ok();
+                    match c.editable_yaml() {
+                        Ok(yaml) => self.advanced = Some(yaml),
+                        Err(e) => self.notice = e.to_string(),
+                    }
                 }
             });
             card(ui, |ui| {

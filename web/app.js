@@ -511,7 +511,7 @@ function receivePacket(p) {
       button('应用到草稿', 'import', '', 'btn primary'), true);
   if (p.draft) {
     closeModal();
-    if (p.draft.upload_url !== draft.address) {
+    if (p.draft.upload_url !== draft.address || p.draft.provider !== baseConfig.provider) {
       send('unlink');
       credentialDraft = false;
     }
@@ -933,11 +933,14 @@ document.addEventListener('input', e => {
       draft.compress=false;
     }
     if (k==='folderMode' && draft.folderMode!=='fixed') draft.folder='';
-    if (k==='folder') $('#destination').textContent=destination();
+    if (k==='folder' || k==='channelName') $('#destination').textContent=destination();
     if (k === 'address') {
       draft.gatewayConfirmed=false;
       if (draft.provider==='imgBed') {
-        el.type=bedParams(draft.address)?.has('authCode')?'password':'url';
+        const masked=displayAddress(draft.address);
+        if (masked!==draft.address) el.value=masked;
+        const refresh=$('[data-act="discover"]');
+        if (refresh) refresh.disabled=!synced();
         try { $('#endpoint').textContent=endpoint(draft.address).split('?')[0]; }
         catch { $('#endpoint').textContent='请检查图床地址'; }
       }
@@ -966,6 +969,7 @@ $('#scroll').addEventListener('scroll', () => {
 $('#dialog').addEventListener('close', () => {
   const dialog = $('#dialog');
   if (!dialog.open) {
+    pendingImport=null;
     if (dialog.contains($('#toast'))) document.body.append($('#toast'));
     dialog.innerHTML = '';
   }

@@ -158,6 +158,30 @@ pub fn load() -> Result<Config> {
     }
 }
 impl Config {
+    // The raw editor cannot mask values without writing placeholders back to disk.
+    pub fn editable_yaml(&self) -> Result<String> {
+        fn sensitive(key: &str) -> bool {
+            let key = key.to_ascii_lowercase();
+            ["auth", "secret", "token", "password", "key", "signature", "cookie"]
+                .iter()
+                .any(|part| key.contains(part))
+        }
+        fn contains_secret(value: &Value) -> bool {
+            match value {
+                Value::Object(map) => map.iter().any(|(k, v)| sensitive(k) || contains_secret(v)),
+                Value::Array(items) => items.iter().any(contains_secret),
+                _ => false,
+            }
+        }
+        ensure!(
+            self.headers.is_empty()
+                && !self.upload_url.contains('?')
+                && !self.request.fields.keys().chain(self.request.query.keys()).any(|key| sensitive(key))
+                && !contains_secret(&self.request.json),
+            "地址或附加参数可能含凭证，请先移至钥匙串或移除后再打开 YAML"
+        );
+        Ok(serde_yaml::to_string(self)?)
+    }
     // Confirmation belongs to this exact draft. Editing the URL or payload invalidates it.
     pub fn review_key(&self, saved: &Self) -> Option<String> {
         if self.upload_url == saved.upload_url || self.upload_url.is_empty() {

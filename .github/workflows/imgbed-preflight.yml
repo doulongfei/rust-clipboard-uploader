@@ -9,7 +9,16 @@ concurrency:
   cancel-in-progress: true
 jobs:
   validation:
-    runs-on: macos-15
+    name: Verify (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
       RUSTFLAGS: -D warnings
@@ -21,7 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          key: aarch64-apple-darwin
+          key: ${{ matrix.target }}
       - name: Format diagnostics
         run: |
           cargo fmt --all
@@ -31,13 +40,16 @@ jobs:
           echo END_DIFF
       - run: node scripts/test-ui.cjs
       - name: Compile
-        run: cargo check --locked --target aarch64-apple-darwin
+        run: cargo check --locked --target ${{ matrix.target }}
       - name: Test
-        run: cargo test --locked --target aarch64-apple-darwin
+        run: cargo test --locked --target ${{ matrix.target }}
       - name: Lint
-        run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
+        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
 
       - name: WebKit
         run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          bash scripts/package-macos.sh aarch64-apple-darwin
+          cargo build --locked --target ${{ matrix.target }}
+          python3 - <<'PY'
+          import subprocess
+          subprocess.run(['target/${{ matrix.target }}/debug/rust-clipboard-uploader','--macos-ui-test'], check=True, timeout=90)
+          PY

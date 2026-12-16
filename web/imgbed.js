@@ -1,7 +1,7 @@
 // Keep the active endpoint and its authentication separate from global preferences.
 let catalog = null, providerDrafts = {}, namingOpen = false, pendingImport = null;
 const endpointFields = ('address key header prefix authType headers params fields method body fileField pointer template response simple path base testStatus code value ' +
-  'folder folderMode channel monthly pub compress failover channelName followInstance nameType expire preserveName migrated').split(' ');
+  'gatewayConfirmed folder folderMode channel monthly pub compress failover channelName followInstance nameType expire preserveName migrated').split(' ');
 const emptyBed = {upload_folder:'',upload_channel:'',auto_date_folder:false,prefer_public_url:false};
 const channels = {web:'跟随网页默认',telegram:'Telegram',cfr2:'Cloudflare R2',s3:'S3',discord:'Discord',huggingface:'Hugging Face',webdav:'WebDAV'};
 const folders = {web:'跟随网页默认',root:'根目录',fixed:'指定目录'};
@@ -28,6 +28,10 @@ function switchProvider(id) {
   draw();
 }
 
+function displayAddress(value) {
+  return bedParams(value)?.has('authCode') ? value.split('?')[0] : value;
+}
+
 function endpoint(value) {
   if (!value.trim()) return '';
   const u = new URL(value.trim());
@@ -45,7 +49,7 @@ function bedForm(c, param) {
   const a = c.imgbed, p = a.policy, legacy = c.provider==='imgbed' && !!c.upload_url && !p;
   const folder = a.upload_folder || param('uploadFolder') || '';
   return {
-    migrated:!legacy, folder, folderMode:p?.follow_folder?'web':folder?'fixed':'root',
+    gatewayConfirmed:false, migrated:!legacy, folder, folderMode:p?.follow_folder?'web':folder?'fixed':'root',
     channel:a.upload_channel || param('uploadChannel') || 'telegram',
     compress:p?.compress ?? (legacy && param('serverCompress') !== 'false'),
     failover:p?.failover ?? (legacy && param('autoRetry') !== 'false'),
@@ -106,7 +110,13 @@ function extractBed() {
       rows += pref(field,'使用标准对象响应','自动处理');
       continue;
     }
-    if (values[field] != null && !choices.includes(values[field]) && (baseConfig.upload_url || values[field])) choices.push(values[field]);
+    // A dedicated control or a legacy query may disagree with the pasted address.
+    const alternatives=[values[field]];
+    if (baseConfig.provider==='imgbed') alternatives.push(baseConfig.request.query[field]);
+    if (field==='uploadNameType' && !['server','web'].includes(draft.nameType)) alternatives.push(draft.nameType.replace(/^legacy:/,''));
+    for (const v of alternatives) {
+      if (v!=null && !choices.includes(v) && (baseConfig.provider==='imgbed' && baseConfig.upload_url || v)) choices.push(v);
+    }
     selections[field] = choices;
     rows += pref(field,choices.length>1?'存在不同值，请选择':'从地址导入',choices.length===1?esc(choices[0]||'留空'):
       '<select class="input" id="import-'+field+'">'+choices.map((v,i)=>'<option value="'+i+'">'+(i?'其他值 · ':'地址 · ')+esc(v||'留空')+'</option>').join('')+'</select>');
@@ -126,6 +136,7 @@ function commitImport() {
     draft.channel=values.uploadChannel;
     draft.channelName='';
     draft.followInstance=false;
+    draft.compress=false;
   }
   if ('uploadFolder' in values) {
     draft.folder=values.uploadFolder;
@@ -135,7 +146,10 @@ function commitImport() {
   if ('serverCompress' in values) draft.compress=values.serverCompress==='true';
   if ('autoRetry' in values) draft.failover=values.autoRetry==='true';
   if ('expire' in values) draft.expire=values.expire;
-  if (values.uploadNameType || values.namingPolicy) draft.nameType=oldName(values.uploadNameType,values.namingPolicy);
+  if (values.uploadNameType || values.namingPolicy) {
+    const prior=baseConfig.provider==='imgbed'?baseConfig.request.query:{};
+    draft.nameType=oldName(values.uploadNameType || prior.uploadNameType,values.namingPolicy || prior.namingPolicy);
+  }
   draft.address=address;
   draft.gatewayConfirmed=draft.migrated=true;
   if (key) {
@@ -175,9 +189,9 @@ function bedPage(credentials) {
     synced()?'尚未读取图床设置':'保存连接后可读取网页设置和可用渠道';
   let address='';
   try {address=endpoint(d.address).split('?')[0];} catch {}
-  let connection=box('连接',
+  const connection=box('连接',
     pref('图床地址','填写站点根地址或完整的 /upload 地址',
-      input('address','https://img.example.com',bedParams(d.address)?.has('authCode')?'password':'url'))+
+      input('address','https://img.example.com','url','',displayAddress(d.address)))+
     pref('上传接口','<span id="endpoint">'+esc(address||'尚未配置')+'</span>',button('导入旧地址','extractBed','','btn sm'))+
     pref('鉴权方式','没有凭证时不发送认证头。API Token 请选择 Bearer。',control('authType'))+
     credentials+
@@ -200,7 +214,8 @@ function bedPage(credentials) {
     pref('预计上传位置','<span id="destination">'+esc(destination())+'</span>',button('查看实际请求','inspect','','btn sm')));
   const modes={...naming};
   if(d.nameType.startsWith('legacy:')) modes[d.nameType]=d.nameType==='legacy:ai'?'旧版 · 强制请求 AI':'旧版固定 · '+naming[d.nameType.slice(7)];
-  const times=Object.fromEntries([['','跟随后台'],...(expiry?.options||[]).map(v=>[v,v])]);
+  const timeLabel=v=>v==='forever'?'永久':v.replace(/^(\d+)d$/,'$1 天').replace(/^(\d+)h$/,'$1 小时');
+  const times=Object.fromEntries([['','跟随后台'],...(expiry?.enabled && expiry.allowCustom?expiry.options:[]).map(v=>[v,timeLabel(v)])]);
   if (d.expire && !times[d.expire]) times[d.expire]=d.expire+'（待核对）';
   return connection + '<div id="targetNotice">'+targetNotice()+'</div>'+position+
     box('命名与链接',
@@ -218,7 +233,15 @@ function bedPage(credentials) {
 }
 
 function inspectRequest(info) {
-  const rows=Object.entries(info.params).map(([k,v])=>pref(esc(k),'',esc(v))).join('');
+  const sources={
+    uploadChannel:draft.channel==='web'?'网页默认':'本机指定',
+    uploadFolder:folders[draft.folderMode]+(draft.monthly?' · 按年月归档':''),
+    channelName:draft.followInstance?'网页默认':'本机指定',
+    uploadNameType:draft.nameType==='web'?'网页普通规则':'本机选择',
+    serverCompress:'Telegram 图片压缩',autoRetry:'允许失败后切换存储渠道',
+    responseFormat:'图床响应格式',expire:'文件有效期',namingPolicy:'普通命名回退'
+  };
+  const rows=Object.entries(info.params).map(([k,v])=>pref(esc(k),esc(sources[k]),esc(v))).join('');
   modal('实际请求 · 上传前预览',notice('POST '+esc(info.address))+
     pref('文件字段','multipart/form-data','file · '+esc(info.format.toUpperCase()))+rows+
     notice('按当前草稿和小于 10 MiB 的图片计算。已隐藏凭证和附加参数，未发送文件。'),

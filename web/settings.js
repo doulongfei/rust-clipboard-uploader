@@ -1,5 +1,5 @@
-const input = (k, ph = '', type = 'text', cls = '') => '<input type="' + type + '" class="input ' + cls + '" data-bind="' + k +
-    '" value="' + esc(draft[k]) + '" placeholder="' + esc(ph) + '" autocomplete="off" aria-label="' + esc(ph || k) + '">';
+const input = (k, ph = '', type = 'text', cls = '', value = draft[k]) => '<input type="' + type + '" class="input ' + cls + '" data-bind="' + k +
+    '" value="' + esc(value) + '" placeholder="' + esc(ph) + '" autocomplete="off" aria-label="' + esc(ph || k) + '">';
 const toggle = (k, title) => button('', 'toggle:' + k, '', 'toggle ' + (draft[k] ? 'yes' : ''), 'role="switch" aria-label="' +
     esc(title || k) + '" aria-checked="' + !!draft[k] + '"');
 const choose = (k, options) => seg(options, options.indexOf(draft[k]), 'set:' + k);
@@ -75,7 +75,7 @@ function providers() {
 function targetNotice() {
   const params = bedParams(draft.address);
   if (draft.provider === 'imgBed' && bedKeys.some(key => params?.has(key))) {
-    return notice('地址中已有图床参数。点击「导入旧地址」可将它们移入表单，并将授权码改由钥匙串管理。', 'warn');
+    return notice('地址含有图床参数，授权码已隐藏。点击「导入旧地址」可将它们移入表单，并将授权码改由钥匙串管理。', 'warn');
   }
   return (draft.address !== cfg.address || !valid) && draft.address ? notice('保存前请确认新地址和所有附加参数，旧凭证不会自动带入。' +
       (/^http:/i.test(draft.address) ? '该接口使用未加密的 HTTP。' : ''), 'warn') : '';
@@ -216,16 +216,21 @@ function configuration() {
   };
   c.headers = fields(d.headers);
   if (!d.key || credentialDraft) c.credential_ref = null;
+  if (c.provider!==baseConfig.provider) {
+    c.credential_ref=null;
+    c.response_map=null;
+    c.response=null;
+  }
   c.request.body = bed ? 'multipart' : bodies[options.body.indexOf(d.body)];
   c.request.fields = c.request.body === 'multipart' ? fields(d.fields) : {};
   if (!bed) {
-  c.request.query = fields(d.params);
-  c.request.image_pointer = d.pointer;
-  try {
-    c.request.json = JSON.parse(d.template);
-  } catch {
-    throw Error('请检查 JSON 请求模板');
-  }
+    c.request.query = fields(d.params);
+    c.request.image_pointer = d.pointer;
+    try {
+      c.request.json = JSON.parse(d.template);
+    } catch {
+      throw Error('请检查 JSON 请求模板');
+    }
   }
   if (!bed && d.response === '高级映射') {
     let success = null;
@@ -289,10 +294,12 @@ function save(confirmed = false) {
   const changedUrl = c.upload_url !== saved.upload_url;
   const plain = /^http:/i.test(c.upload_url);
   const old = host(c.upload_url) === '0x0.st';
-  if (!confirmed && (changedUrl || (c.provider==='imgbed' && c.imgbed.policy && !saved.imgbed.policy) || plain && !saved.confirm_http || old && !saved.confirmed_legacy_host)) {
+  const migrating=c.provider==='imgbed' && c.imgbed.policy && !saved.imgbed.policy;
+  if (!confirmed && (changedUrl || migrating || c.provider!==saved.provider || plain && !saved.confirm_http || old && !saved.confirmed_legacy_host)) {
     const info = c.upload_url ? '上传目标为 <b>' + esc(c.upload_url.split('?')[0]) + '</b>。请核对地址、请求头、凭证及所有参数。' +
         (plain ? '<br>此接口使用明文 HTTP，图片和凭证可能被他人读取。' : '') + (old ? '<br>这是旧版默认图床，请确认仍要使用。' : '') : '将关闭自动监听并移除请求参数、请求头及凭证引用。';
-    return confirmBox('确认变更上传目标？', info, '确认保存', 'saveConfirmed');
+    const location=c.provider==='imgbed' && c.upload_url?'<br>预计上传位置 · '+esc(destination()):'';
+    return confirmBox(migrating?'确认启用专用配置？':'确认变更上传目标？', info+location, '确认保存', 'saveConfirmed');
   }
   c.confirm_http = plain && (confirmed || saved.confirm_http);
   c.confirmed_legacy_host = old && (confirmed || saved.confirmed_legacy_host);
