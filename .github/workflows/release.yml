@@ -89,6 +89,11 @@ jobs:
           "$RUNNER_TEMP/macos-launch-test"
       - name: Run Rust tests
         run: cargo test --locked --target ${{ matrix.target }}
+      - name: Measure isolated 4K and 8K PNG processing
+        shell: bash
+        run: |
+          binary=$(cargo test --locked --target ${{ matrix.target }} --no-run --message-format=json | python3 -c 'import json,sys; print(next(r["executable"] for r in map(json.loads,sys.stdin) if r.get("executable") and r.get("profile",{}).get("test")))')
+          /usr/bin/time -l "$binary" --ignored --exact capture::tests::png_4k_8k --nocapture
       - name: Audit Rust targets
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: Build

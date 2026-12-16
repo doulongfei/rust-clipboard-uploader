@@ -2,7 +2,7 @@ use crate::{
     capture,
     config::{self, Config},
     service::{Command, Event, Row, Service, Status},
-    storage::{Record, Store},
+    storage::Record,
     upload, Tray,
 };
 use anyhow::{ensure, Result};
@@ -26,7 +26,10 @@ pub struct App {
     quit: bool,
     tab: usize,
     rows: Vec<Row>,
-    db: Option<Store>,
+    history_seq: u64,
+    stopped: bool,
+    reviewed: Option<String>,
+    ready: bool,
     history: Vec<Record>,
     latest: Vec<String>,
     page: usize,
@@ -146,7 +149,7 @@ impl App {
                 saved.validate().unwrap_err().to_string()
             }
         }
-        let db = Store::open().ok();
+
         let mut app = Self {
             service: Service::start(saved.clone(), ctx.clone()),
             events: crate::events(ctx),
@@ -159,7 +162,10 @@ impl App {
             paused: false,
             tab: if valid { 0 } else { 3 },
             rows: vec![],
-            db,
+            history_seq: 0,
+            stopped: false,
+            reviewed: None,
+            ready: false,
             history: vec![],
             page: 0,
             search: String::new(),
@@ -176,21 +182,14 @@ impl App {
         app
     }
     fn refresh(&mut self) {
-        self.textures.clear();
-        if let Some(d) = &self.db {
-            let size = self.saved.history.page_size.clamp(1, 200);
-            match d.list(self.page * size, size, &self.search) {
-                Ok(list) => self.history = list,
-                Err(_) => self.notice = "历史读取失败".into(),
-            }
-            self.latest = d
-                .list(0, 5, "")
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|r| upload::safe_link(&r.url))
-                .map(|r| r.url)
-                .collect();
-        }
+        let size = self.saved.history.page_size.clamp(1, 200);
+        self.history_seq += 1;
+        self.service.send(Command::List(
+            self.history_seq,
+            self.page * size,
+            size,
+            self.search.clone(),
+        ));
     }
     fn draft_value(&self) -> Result<Config> {
         if let Some(yaml) = &self.advanced {
@@ -202,27 +201,11 @@ impl App {
     fn save(&mut self) -> Result<()> {
         let mut c = self.draft_value()?;
         c.upload_url = c.upload_url.trim().to_string();
-        let changed = c.upload_url != self.saved.upload_url;
-        if changed
-            && !c.upload_url.is_empty()
-            && self.saved.credential_ref.is_some()
-            && c.credential_ref == self.saved.credential_ref
-            && self.secret.is_empty()
-        {
-            anyhow::bail!("目标已更改，请重新填写凭证或移除原引用")
-        }
-        if changed
-            && !c.upload_url.is_empty()
-            && self.saved.headers.iter().any(|(k, v)| {
-                !matches!(k.to_ascii_lowercase().as_str(), "accept" | "user-agent")
-                    && c.headers
-                        .iter()
-                        .any(|(name, value)| name.eq_ignore_ascii_case(k) && value == v)
-                    && (self.secret.is_empty() || !k.eq_ignore_ascii_case(&c.auth.header))
-            })
-        {
-            anyhow::bail!("目标已更改，请先在高级设置移除旧请求头并保存")
-        }
+        c.check_change(
+            &self.saved,
+            self.reviewed.as_deref(),
+            !self.secret.is_empty(),
+        )?;
         if !self.secret.is_empty() {
             c.headers
                 .retain(|k, _| !k.eq_ignore_ascii_case(&c.auth.header));
@@ -234,6 +217,9 @@ impl App {
         } else {
             c.auto_watch = false;
             c.headers.clear();
+            c.request = Default::default();
+            c.confirm_http = false;
+            c.confirmed_legacy_host = false;
             c.credential_ref = None;
             ensure!(self.secret.is_empty(), "请先配置地址");
         }
@@ -245,6 +231,7 @@ impl App {
         c.save()?;
         self.secret.clear();
         self.valid = ready;
+        self.reviewed = None;
         self.draft = c.clone();
         self.advanced = None;
         self.saved = Arc::new(c);
@@ -274,9 +261,6 @@ impl App {
         self.draft.auto_watch = c.auto_watch;
         self.saved = Arc::new(c);
         self.service.send(Command::Apply(self.saved.clone()));
-        if self.saved.auto_watch {
-            self.service.send(Command::Resume);
-        }
     }
     fn copy(&mut self, url: &str, fmt: &str) {
         self.notice = if capture::copy(&capture::formatted(fmt, url)) {
@@ -290,11 +274,23 @@ impl App {
         while let Ok(event) = self.service.rx.try_recv() {
             match event {
                 Event::Rows(rows, p) => {
+                    self.ready = true;
                     self.rows = rows;
                     self.paused = p
                 }
                 Event::Notice(msg) => self.notice = msg,
                 Event::Refresh => self.refresh(),
+                Event::History(seq, rows, links) => {
+                    if seq == self.history_seq {
+                        self.textures.clear();
+                        self.history = rows;
+                        self.latest = links;
+                    }
+                }
+                Event::Stopped(e) => {
+                    self.stopped = true;
+                    self.notice = e;
+                }
             }
         }
         while let Ok(id) = self.events.try_recv() {
@@ -335,7 +331,11 @@ impl App {
         }
     }
     fn state(&self) -> &'static str {
-        if !self.valid {
+        if self.stopped {
+            "服务异常"
+        } else if !self.ready {
+            "正在启动"
+        } else if !self.valid {
             "待配置"
         } else if !self.saved.auto_watch {
             "手动模式"
@@ -510,12 +510,8 @@ impl App {
         if self.confirm_clear {
             ui.horizontal(|ui| {
                 if ui.button("确认清空所有页").clicked() {
-                    if self.db.as_ref().is_some_and(|d| d.delete(None).is_ok()) {
-                        self.page = 0;
-                        self.refresh()
-                    } else {
-                        self.notice = "清空失败".into()
-                    }
+                    self.page = 0;
+                    self.service.send(Command::Delete(None));
                     self.confirm_clear = false;
                 }
                 if ui.button("取消").clicked() {
@@ -562,14 +558,21 @@ impl App {
             });
         }
         if let Some(id) = remove {
-            if self.db.as_ref().is_some_and(|d| d.delete(Some(id)).is_ok()) {
-                self.refresh()
-            } else {
-                self.notice = "删除失败".into()
-            }
+            self.service.send(Command::Delete(Some(id)));
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
+        let change = self
+            .draft_value()
+            .ok()
+            .and_then(|c| c.review_key(&self.saved).map(|key| (key, c.host())));
+        if let Some((key, host)) = change {
+            let mut checked = self.reviewed.as_ref() == Some(&key);
+            ui.checkbox(&mut checked,format!("已核对协议和旧凭证，确认向 {host} 发送图片和所有附加参数（含 URL、表单与 JSON）"));
+            self.reviewed = checked.then_some(key);
+        } else {
+            self.reviewed = None;
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add(button("保存设置", accent(&self.draft.accent_color)))
@@ -905,7 +908,7 @@ impl App {
             ui.label(&self.preview);
             if ui
                 .add_enabled(
-                    self.valid,
+                    self.valid && !self.stopped,
                     egui::Button::new(format!(
                         "向已保存的 {} 上传 16×16 测试图",
                         self.saved.host()
@@ -949,7 +952,7 @@ impl eframe::App for App {
             t.sync(
                 &label,
                 self.saved.auto_watch,
-                self.valid,
+                self.valid && !self.stopped,
                 self.latest.clone(),
             );
         }
@@ -985,7 +988,7 @@ impl eframe::App for App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(10.);
                     if ui
-                        .add_enabled(self.valid, button("上传剪贴板", color))
+                        .add_enabled(self.valid && !self.stopped, button("上传剪贴板", color))
                         .clicked()
                     {
                         self.service.send(Command::Read(None));
@@ -1001,6 +1004,14 @@ impl eframe::App for App {
                 ui.colored_label(color, &label);
                 ui.separator();
                 ui.label(&self.notice);
+                if self.stopped && ui.button("重启后台服务").clicked() {
+                    self.service.shutdown();
+                    self.ready = false;
+                    self.stopped = false;
+                    self.service = Service::start(self.saved.clone(), ctx.clone());
+                    self.notice = "正在重启，内存任务不会恢复".into();
+                    self.refresh();
+                }
             });
             ui.add_space(5.);
         });
