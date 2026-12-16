@@ -43,11 +43,17 @@ const notice = (txt, kind = '') => '<div class="banner ' + kind + '">' +
     icon(kind === 'warn' ? 'warn' : kind === 'ok' ? 'check' : 'info') + '<span>' + txt + '</span></div>';
 
 // UI supplies opaque IDs only. The native handler enforces the same policy independently.
+function expired(t) {
+  if (!t?.expires) return !!t?.expired;
+  const stamp=Number(t.expires) || Date.parse(t.expires);
+  return t.expired || (stamp>0 && stamp<=Date.now());
+}
 function previewable(t) {
+  if (expired(t)) return false;
   if (!t.url) return !!t.original;
   if (!cfg.network) return false;
   try {
-    const url = new URL(t.url);
+    const url = new URL(t.preview || t.url);
     return url.protocol === 'https:' && url.origin === new URL(cfg.address).origin &&
       !url.username && !url.password && !url.search && !url.hash &&
       (cfg.provider !== 'imgBed' || url.pathname.startsWith('/file/'));
@@ -80,6 +86,7 @@ function thumb(t, full = false) {
 }
 
 function fallback(t, full) {
+  if (expired(t)) return '<span class="placeholder">链接已过期</span>';
   if (t?.thumb && !full) return '<img class="art" alt="旧版缩略图" src="data:image/png;base64,' + esc(t.thumb) + '">';
   const info = !t?.url ? '任务原图已释放' : !cfg.network ? '已关闭网络预览' :
     !previewable(t) ? '此链接不支持自动预览，请在浏览器打开' : '图片暂不可用，请检查网络或链接';
@@ -173,11 +180,11 @@ function hero() {
 }
 
 function tile(t) {
-  const artwork = previewable(t) || t.thumb ? thumb(t) :
+  const artwork = expired(t) || previewable(t) || t.thumb ? thumb(t) :
     '<span class="file-cover">'+icon('image')+'<span class="cut">'+esc(host(t.url))+'</span><small>'+esc(t.res)+'</small></span>';
   return '<article class="tile">' + button(artwork, 'view:' + t.id, '', 'picture', 'aria-label="预览 ' + esc(t.name) + '"') +
       ib('more', 'fileMenu:' + t.id, '更多操作', 'above') + '<div class="below"><div class="grow"><div class="name" title="' + esc(t.name) +
-      '">' + esc(t.name) + '</div><div class="small cut">' + esc(t.time) + '　·　' + esc(t.source) + '</div></div>' + ib('copy', 'copy:' +
+      '">' + esc(t.name) + '</div><div class="small cut">' + esc(t.time) + '　·　' + esc(expired(t)?'链接已过期':t.source) + '</div></div>' + ib('copy', 'copy:' +
       t.id, '复制链接', 'copy i16') + '</div></article>';
 }
 const noRows = (title, sub, act = '', sm = false) => '<div class="empty ' + (sm ? 'compact' : '') + '"><div class="cloud">' +
@@ -230,7 +237,7 @@ function historyResults() {
     return part(esc(day), layout === 'grid' ? '<div class="grid">' + arr.map(tile).join('') + '</div>' : '<div class="list">' +
         arr.map(t => '<div class="item"><button class="thumb" data-act="view:' + t.id + '">' + thumb(t) +
         '</button><div class="grow"><div class="name">' + esc(t.name) + '</div><div class="small cut">' + esc(t.url) +
-        '</div></div><div class="detail small">' + esc(t.time) + ' · ' + esc(t.source) + '</div><div class="right">' +
+        '</div></div><div class="detail small">' + esc(t.time) + ' · ' + esc(expired(t)?'链接已过期':t.source) + '</div><div class="right">' +
         ib('copy', 'copy:' + t.id, '复制链接') + ib('more', 'fileMenu:' + t.id, '更多操作') + '</div></div>').join('') +
         '</div>', '', arr.length);
   }).join('') : noRows(query ? '未找到匹配的图片' : '还没有上传历史', query ? '换一个文件名、日期或链接试试。' : '上传后的图片将按日期排列。', button(query ? '清空搜索' : '选择图片', query ? 'resetSearch' : 'choose', query ? 'cross' : 'plus'));
@@ -437,6 +444,9 @@ function list(n = 0) {
 }
 
 function clearDraft() {
+  providerDrafts = {};
+  pendingImport = null;
+  namingOpen = false;
   credentialDraft = false;
   dirty = false;
   baseConfig = clone(saved);
@@ -456,6 +466,11 @@ function receivePacket(p) {
     login = p.login;
     if (cfg) cfg.launch = draft.launch = [1, 2].includes(login);
     redraw = redraw || pageId === 5;
+  }
+  if (p.inspection) inspectRequest(p.inspection);
+  if ('catalog' in p) {
+    catalog=p.catalog;
+    redraw=redraw || (pageId===3 && draft?.provider==='imgBed');
   }
   if (p.config) {
     saved = p.config;
@@ -496,10 +511,11 @@ function receivePacket(p) {
       button('应用到草稿', 'import', '', 'btn primary'), true);
   if (p.draft) {
     closeModal();
-    if (p.draft.upload_url !== draft.address) {
+    if (p.draft.upload_url !== draft.address || p.draft.provider !== baseConfig.provider) {
       send('unlink');
       credentialDraft = false;
     }
+    providerDrafts={};
     baseConfig = p.draft;
     draft = form(baseConfig);
     if (credentialDraft) draft.key = true;
@@ -516,7 +532,17 @@ function receivePacket(p) {
   if ('navigate' in p) {
     closeModal();
     go(p.navigate, false);
-  } else if (redraw && cfg) draw(true);
+  } else if (redraw && cfg) {
+    const active=document.activeElement;
+    const bind=active?.dataset?.bind, pair=active?.dataset?.pair;
+    const cursor=active?.selectionStart;
+    draw(true);
+    if (p.catalog && (bind || pair)) {
+      const field=$(bind?'[data-bind="'+bind+'"]':'[data-pair="'+pair+'"]');
+      field?.focus();
+      if (cursor!=null) field?.setSelectionRange(cursor,cursor);
+    }
+  }
   if (p.notice || p.error) toast(p.error || p.notice);
   if (p.smoke) smokeTest();
   if (checkingParser && (p.parsed || p.parseError || p.error)) {
@@ -555,6 +581,10 @@ function preview(t) {
       '<div class="url"><input readonly class="input" id="formatted" value="' + esc(fmt(t.url, copymode)) + '">' +
       button('复制', 'copyfmt:' + id, 'copy', 'btn primary') + '</div>';else output = notice(esc(t.state + '　' +
       (t.reason || '上传完成后即可复制链接。')), failed(t) ? 'warn' : '');
+  if (t.expires) {
+    const time = new Date(Number(t.expires) || t.expires);
+    if (Number.isFinite(time.getTime())) output = notice((expired(t)?'链接已过期 · ':'有效期至 ')+esc(time.toLocaleString())) + output;
+  }
   modal(t.name, '<div class="largepic">' + image + '</div><div class="details">' + details + '</div>' +
       output, (!t.state ? button('从历史移除', 'delete:' + id, 'trash', 'btn red sm') + '<span class="spacer"></span>' : '') +
       (previewable(t) ? button('原始尺寸', 'zoom', '', 'btn sm', 'id="zoomMode"') : '') +
@@ -743,11 +773,21 @@ function handle(act, el) {
       extractBed();
       break;
     case 'provider':
-      if (draft.provider !== id && baseConfig.history.network_preview == null) draft.network = id === 'imgBed';
-      draft.provider = id;
-      authOpen = false;
-      changed();
-      draw();
+      switchProvider(id);
+      break;
+    case 'applyBedImport':
+      commitImport();
+      break;
+    case 'discover':
+      if (synced()) { send('discover'); toast('正在读取图床设置…'); }
+      else toast('请先保存连接');
+      break;
+    case 'inspect':
+      send('inspect',{config:configuration(),replace:credentialDraft});
+      break;
+    case 'naming':
+      namingOpen=!namingOpen;
+      draw(true);
       break;
     case 'toggle':
       if (id === 'launch') {
@@ -757,6 +797,7 @@ function handle(act, el) {
         break;
       }
       draft[id] = !draft[id];
+      if(id==='followInstance') draft.channelName='';
       changed();
       draw(true);
       break;
@@ -837,7 +878,7 @@ function handle(act, el) {
       break;
     case 'key':
       send('key', {
-        address: draft.address
+        address: draft.provider==='imgBed'?endpoint(draft.address):draft.address
       });
       break;
     case 'unlink':
@@ -886,12 +927,28 @@ document.addEventListener('input', e => {
   if (k) {
     draft[k] = ['range', 'number'].includes(el.type) ? Number(el.value) : el.value;
     if (k === 'concurrency') $('#count').textContent = el.value;
+    if (k==='channel') {
+      draft.channelName='';
+      draft.followInstance=draft.channel==='web';
+      draft.compress=false;
+    }
+    if (k==='folderMode' && draft.folderMode!=='fixed') draft.folder='';
+    if (k==='folder' || k==='channelName') $('#destination').textContent=destination();
     if (k === 'address') {
+      draft.gatewayConfirmed=false;
+      if (draft.provider==='imgBed') {
+        const masked=displayAddress(draft.address);
+        if (masked!==draft.address) el.value=masked;
+        const refresh=$('[data-act="discover"]');
+        if (refresh) refresh.disabled=!synced();
+        try { $('#endpoint').textContent=endpoint(draft.address).split('?')[0]; }
+        catch { $('#endpoint').textContent='请检查图床地址'; }
+      }
       $('#targetNotice').innerHTML = targetNotice();
       if (credentialDraft) {
         send('unlink');
         credentialDraft = false;
-        draft.key = !!saved.credential_ref;
+        draft.key = false;
         const pos=el.selectionStart;
         draw(true);
         const field=$('[data-bind="address"]');
@@ -900,6 +957,7 @@ document.addEventListener('input', e => {
       }
     }
     changed();
+    if (el.tagName==='SELECT') draw(true);
   }
 });
 $('#scroll').addEventListener('scroll', () => {
@@ -911,6 +969,7 @@ $('#scroll').addEventListener('scroll', () => {
 $('#dialog').addEventListener('close', () => {
   const dialog = $('#dialog');
   if (!dialog.open) {
+    pendingImport=null;
     if (dialog.contains($('#toast'))) document.body.append($('#toast'));
     dialog.innerHTML = '';
   }
@@ -946,16 +1005,17 @@ function smokeTest() {
     }
     go(3, false);
     handle('provider:imgBed');
-    if (!$('[data-bind="folder"]') || !$('[data-bind="channel"]')) throw Error('imgBed');
+    if (!$('[data-bind="folderMode"]') || !$('[data-bind="channel"]')) throw Error('imgBed');
     const old = clone(draft);
     draft.key = false;
     draft.address = 'https://img.example.com/upload?uploadFolder=demo&uploadChannel=telegram&serverCompress=true&autoRetry=false';
     extractBed();
+    commitImport();
     handle('toggle:compress');
     const bed = configuration();
     if (bed.upload_url !== 'https://img.example.com/upload' || bed.imgbed.upload_channel !== 'telegram' ||
-      bed.imgbed.upload_folder !== 'demo' || bed.request.query.serverCompress !== 'false' ||
-      bed.request.query.autoRetry !== 'false') throw Error('imgBed parameter import');
+      bed.imgbed.upload_folder !== 'demo' || bed.imgbed.policy.compress !== false ||
+      bed.imgbed.policy.failover !== false) throw Error('imgBed parameter import');
     draft = old;
     handle('provider:通用 HTTP');
     handle('set:response:1');

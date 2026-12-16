@@ -19,6 +19,7 @@ use std::{
 pub struct App {
     #[cfg(target_os = "macos")]
     web: desktop::Desktop,
+    catalog: Option<Arc<crate::imgbed::Catalog>>,
     saved: Arc<Config>,
     draft: Config,
     valid: bool,
@@ -157,6 +158,7 @@ impl App {
         let mut app = Self {
             #[cfg(target_os = "macos")]
             web: desktop::Desktop::default(),
+            catalog: None,
             service: Service::start(saved.clone(), ctx.clone()),
             events: crate::events(ctx),
             tray,
@@ -207,6 +209,7 @@ impl App {
     fn save(&mut self) -> Result<()> {
         let mut c = self.draft_value()?;
         c.upload_url = c.upload_url.trim().to_string();
+        crate::imgbed::normalize(&mut c);
         c.check_change(
             &self.saved,
             self.reviewed.as_deref(),
@@ -231,10 +234,23 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         if !self.secret.is_empty() {
-            config::set_secret(c.credential_ref.as_deref().unwrap(), &self.secret)?;
+            let id = c.credential_ref.as_deref().unwrap();
+            if let Err(e) = config::set_secret(id, &self.secret) {
+                config::remove_new_secret(id);
+                return Err(e);
+            }
         }
         let hot = c.hotkey != self.saved.hotkey;
-        c.save()?;
+        if let Err(e) = c.save() {
+            #[cfg(target_os = "macos")]
+            if !self.secret.is_empty() {
+                config::remove_new_secret(c.credential_ref.as_deref().unwrap());
+            }
+            return Err(e);
+        }
+        if c.target() != self.saved.target() {
+            self.catalog = None;
+        }
         self.secret.clear();
         self.valid = ready;
         self.reviewed = None;
@@ -287,6 +303,15 @@ impl App {
                         self.web.rows = true;
                     }
                     self.paused = p
+                }
+                Event::Catalog(key, info) => {
+                    if key == self.saved.target() {
+                        self.catalog = Some(info);
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.web.catalog_dirty = true;
+                        }
+                    }
                 }
                 Event::Notice(msg) => self.notice = msg,
                 Event::Refresh => self.refresh(),
@@ -646,18 +671,34 @@ impl App {
                     &mut c.provider,
                     &[("custom_http", "通用 HTTP"), ("imgbed", "imgBed")],
                 );
-                if before != c.provider && c.provider == "imgbed" {
+                if before != c.provider {
+                    c.headers.clear();
+                    c.auth = Default::default();
+                    c.credential_ref = None;
+                    c.imgbed = Default::default();
+                    if c.provider == "imgbed" {
+                        c.imgbed.upload_channel = "telegram".into();
+                        c.imgbed.policy = Some(crate::imgbed::Policy {
+                            naming: "server".into(),
+                            preserve_name: true,
+                            ..Default::default()
+                        });
+                    }
+                    c.upload_url.clear();
+                    self.secret.clear();
                     c.method = "POST".into();
                     c.request = Default::default();
                     c.file_field = "file".into();
                     c.response = None;
                     c.response_map = None;
                 }
-                field(
-                    ui,
-                    "上传地址",
-                    &mut c.upload_url,
-                    "https://img.example.com/upload",
+                ui.label("上传地址");
+                let mask = c.upload_url.contains('?');
+                ui.add(
+                    egui::TextEdit::singleline(&mut c.upload_url)
+                        .password(mask)
+                        .hint_text("https://img.example.com/upload")
+                        .desired_width(f32::INFINITY),
                 );
                 if c.legacy() {
                     ui.checkbox(
@@ -673,12 +714,42 @@ impl App {
                 }
                 if c.provider == "imgbed" {
                     field(ui, "上传目录", &mut c.imgbed.upload_folder, "screenshots");
+                    let previous = c.imgbed.upload_channel.clone();
                     field(
                         ui,
                         "存储渠道",
                         &mut c.imgbed.upload_channel,
-                        "留空使用服务端默认值",
+                        "telegram / cfr2 / s3 / discord / huggingface / webdav",
                     );
+                    if self.saved.provider == "imgbed"
+                        && self.valid
+                        && ui.button("刷新已保存站点的图床配置").clicked()
+                    {
+                        self.service.send(Command::Discover(true));
+                    }
+                    if let Some(info) = &self.catalog {
+                        ui.label(format!(
+                            "已读取 {} {}",
+                            info.checked,
+                            info.errors.join(" · ")
+                        ));
+                    }
+                    if let Some(policy) = &mut c.imgbed.policy {
+                        if previous != c.imgbed.upload_channel {
+                            policy.instance.clear();
+                            policy.follow_instance = c.imgbed.upload_channel == "web";
+                            policy.compress = false;
+                        }
+                        ui.checkbox(&mut policy.follow_folder, "跟随网页目录");
+                        if policy.follow_folder {
+                            c.imgbed.upload_folder.clear();
+                        }
+                        if c.imgbed.upload_channel == "telegram" {
+                            ui.checkbox(&mut policy.compress, "Telegram 图片压缩");
+                        }
+                        ui.checkbox(&mut policy.failover, "允许失败后切换存储渠道");
+                        ui.label("命名和有效期可在高级配置中修改");
+                    }
                     ui.checkbox(&mut c.imgbed.auto_date_folder, "按年和月份分目录");
                     ui.checkbox(&mut c.imgbed.prefer_public_url, "优先使用 publicUrl");
                 } else {
@@ -796,7 +867,10 @@ impl App {
                     }
                 }
                 if ui.button("编辑完整 YAML 草稿").clicked() {
-                    self.advanced = serde_yaml::to_string(&c).ok();
+                    match c.editable_yaml() {
+                        Ok(yaml) => self.advanced = Some(yaml),
+                        Err(e) => self.notice = e.to_string(),
+                    }
                 }
             });
             card(ui, |ui| {

@@ -14,6 +14,7 @@ use std::{
 #[derive(Clone)]
 pub struct Snapshot {
     pub data: Arc<[u8]>,
+    pub plan: crate::imgbed::Plan,
     pub hash: String,
     pub width: u32,
     pub height: u32,
@@ -23,6 +24,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn new(data: Vec<u8>, width: u32, height: u32, source: &'static str) -> Self {
         Self {
+            plan: Default::default(),
             hash: blake3::hash(&data).to_hex().to_string(),
             data: data.into(),
             width,
@@ -226,7 +228,20 @@ fn file(c: &Config, p: &Path, manual: bool) -> Result<Snapshot> {
     let mut data = Vec::new();
     file.take((c.image.max_size_mb * 1048576 + 1) as u64)
         .read_to_end(&mut data)?;
-    prepare(c, data, if manual { "拖放" } else { "目录" })
+    let mut shot = prepare(c, data, if manual { "拖放" } else { "目录" })?;
+    if c.provider == "imgbed" && c.imgbed.policy.as_ref().is_some_and(|p| p.preserve_name) {
+        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+            let safe: String = stem
+                .chars()
+                .filter(|ch| !ch.is_control() && !matches!(ch, '/' | '\\' | '"'))
+                .take(96)
+                .collect();
+            if !safe.trim_matches([' ', '.']).is_empty() {
+                shot.plan.name = safe;
+            }
+        }
+    }
+    Ok(shot)
 }
 pub fn copy(text: &str) -> bool {
     arboard::Clipboard::new()

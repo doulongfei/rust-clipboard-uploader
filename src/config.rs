@@ -30,6 +30,8 @@ options!(Auth {
     prefix: String = "Bearer ".into(),
 });
 options!(ImgBed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<crate::imgbed::Policy> = None,
     upload_folder: String = String::new(),
     upload_channel: String = String::new(),
     auto_date_folder: bool = false,
@@ -144,6 +146,7 @@ pub fn parse(s: &str) -> Result<Config> {
     ensure!(c.config_version == 2, "不支持此配置版本");
     c.method.make_ascii_uppercase();
     c.upload_url = c.upload_url.trim().to_owned();
+    crate::imgbed::normalize(&mut c);
     Ok(c)
 }
 pub fn load() -> Result<Config> {
@@ -155,6 +158,43 @@ pub fn load() -> Result<Config> {
     }
 }
 impl Config {
+    // The raw editor cannot mask values without writing placeholders back to disk.
+    pub fn editable_yaml(&self) -> Result<String> {
+        fn sensitive(key: &str) -> bool {
+            let key = key.to_ascii_lowercase();
+            [
+                "auth",
+                "secret",
+                "token",
+                "password",
+                "key",
+                "signature",
+                "cookie",
+            ]
+            .iter()
+            .any(|part| key.contains(part))
+        }
+        fn contains_secret(value: &Value) -> bool {
+            match value {
+                Value::Object(map) => map.iter().any(|(k, v)| sensitive(k) || contains_secret(v)),
+                Value::Array(items) => items.iter().any(contains_secret),
+                _ => false,
+            }
+        }
+        ensure!(
+            self.headers.is_empty()
+                && !self.upload_url.contains('?')
+                && !self
+                    .request
+                    .fields
+                    .keys()
+                    .chain(self.request.query.keys())
+                    .any(|key| sensitive(key))
+                && !contains_secret(&self.request.json),
+            "地址或附加参数可能含凭证，请先移至钥匙串或移除后再打开 YAML"
+        );
+        Ok(serde_yaml::to_string(self)?)
+    }
     // Confirmation belongs to this exact draft. Editing the URL or payload invalidates it.
     pub fn review_key(&self, saved: &Self) -> Option<String> {
         if self.upload_url == saved.upload_url || self.upload_url.is_empty() {
@@ -335,6 +375,10 @@ impl Config {
 }
 #[cfg(target_os = "macos")]
 const SERVICE: &str = "com.doulongfei.clipboard-uploader";
+#[cfg(target_os = "macos")]
+pub fn remove_new_secret(id: &str) {
+    let _ = security_framework::passwords::delete_generic_password(SERVICE, id);
+}
 #[cfg(target_os = "macos")]
 pub fn set_secret(id: &str, s: &str) -> Result<()> {
     ensure!(!s.trim().is_empty(), "凭证不能为空");

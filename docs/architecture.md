@@ -4,7 +4,7 @@
 
 [产品边界](#产品边界) · [运行架构](#运行架构) · [剪贴板监听](#剪贴板监听) · [任务与重试](#任务与重试) · [通用上传接口](#通用上传接口) · [配置与迁移](#配置与迁移) · [存储与界面](#存储与界面) · [实施与验收](#实施与验收)
 
-## v1.6.1 macOS 窗口
+## v1.7.0 macOS 窗口
 
 - `src/ui/desktop.rs` 在编译时嵌入 `web/` 的页面、图标和样式。用户端不需要 Node、浏览器扩展或本地 HTTP 服务。`native/desktop.m` 在原窗口中托管系统 WKWebView，保留 eframe 事件循环、菜单栏、单实例和登录项。非 macOS 平台继续使用原有 egui 界面。
 - WebKit 使用非持久化数据存储，只加载内置文档。内容策略禁止页面直连网络，图片通过内置资源或本机的 `rcu-preview` 协议加载。消息只接受主框架，系统文件选择、拖放与安全输入框独立产生事件。原生回调入队后唤醒 UI，Rust 在下一帧处理。返回包作为具名参数传入脚本。
@@ -95,6 +95,7 @@ flowchart TD
 | `src/main.rs`、`src/ui.rs` | 应用启动、托盘、配置草稿、队列与历史视图 |
 | `src/service.rs`、`src/pause.rs` | 调度、状态机、暂停策略与上传线程池 |
 | `src/capture.rs` | 剪贴板、文件扫描、快照和格式转换 |
+| `src/imgbed.rs` | 站点配置读取、字段校验、上传计划生成和重试前核对 |
 | `src/upload.rs` | 通用 HTTP 请求、imgBed 预设、JSON 映射与错误分类 |
 | `src/config.rs`、`src/storage.rs` | 校验、凭证、持久化、SQLite 迁移与缓存 |
 | `src/macos.rs`、`native/` | macOS 生命周期、登录项、单实例、日志 |
@@ -327,7 +328,21 @@ response: "json.data[0].url"
 
 ### imgBed 预设
 
-预设提供地址、凭证、目录、渠道、公开域名偏好与日期分类。专用控件将 `serverCompress`、`autoRetry`、`channelName`、`uploadNameType`、`namingPolicy` 写入 `request.query`。旧地址中的同值参数只发一次，冲突时要求核对。显式提取旧地址时把 `authCode` 交给钥匙串草稿，保存后使用无前缀的同名请求头。默认仍由用户填入目标地址。按 [上传入口](https://github.com/doulongfei/imgBed/blob/769d07cb817d97aa3d4ee0b7991c869a95405d09/functions/upload/index.js#L250-L270) 区分 `responseFormat=object` 和 `returnFormat=full`，前者控制结果结构，后者控制 `src` 形式。命名和 AI 处理交给服务端。
+v1.7.0 保持配置版本 2。存在 `imgbed.policy` 时，专用表单只提交用户选择。Rust 的 `imgbed::resolve` 生成有效参数，`upload::planned_endpoint` 供请求预览和实际发送共用。传输固定为 POST 和 multipart 的 `file` 字段。对象结果使用 `responseFormat=object`，同时兼容旧数组。后端的 `returnFormat=full` 仅影响 src 形式。
+
+| 配置 | 规则 |
+| --- | --- |
+| `upload_channel` | `web` 解析网页默认，或填写 telegram、cfr2、s3、discord、huggingface、webdav。网页渠道必须可用。 |
+| `policy.follow_instance`、`policy.instance` | 仅跟随网页渠道时可跟随网页实例。空实例交给图床分配。非空值必须匹配对应渠道中的实例。 |
+| `policy.follow_folder` | 为真时读取网页目录，否则 `upload_folder` 为空对应根目录。按入队时间追加年月。参数只编码一次。 |
+| `policy.compress`、`policy.failover` | 对应 Telegram 专用 serverCompress 和服务端 autoRetry。关闭时明确发送 false。Hugging Face 自动附加内容 SHA-256。 |
+| `policy.naming` | server 同时省略 uploadNameType 和 namingPolicy。web 读取网页普通命名规则，或指定 default、index、origin、short，发送普通规则和 namingPolicy=auto。legacy: 前缀保留旧语义，不附加命名策略。 |
+| `policy.preserve_name` | 新表单默认开启，剪贴板配时间戳，文件仅取清理后的名称主体，扩展名匹配编码。旧版保持固定名称。 |
+| `policy.expire` | 空值不传。自选期限须在后台启用且允许自选，同时出现在 options 中。 |
+
+服务线程按保存目标复用配置。后台线程只访问该 HTTPS 站点下的 `/api/userConfig` 和 `/api/channels`，后者可使用钥匙串中的上传授权码或 API Token。不转发上传 URL 查询参数和附加头，不跟随跳转。正常结果复用 5 分钟，读取失败后 30 秒可再次自动尝试，也可手动刷新。接口不可用时仍允许不依赖元数据的固定设置。已返回的空渠道列表与请求失败分开处理。
+
+旧版没有 policy 的配置仍可直接使用。显式导入旧地址后，核对冲突项、额外网关参数与目标。凭证只在保存时写入钥匙串，配置保存失败时尝试回滚本次新增凭证。专用参数不再重复放入 `request.query`。新任务首次发送前确定有效参数，选择磁盘恢复时将计划写入 `pending_plans`，清理任务时一起删除。变更目标或凭证后旧任务不能自动改投。任务重试使用原计划，失效的渠道、实例或期限会拦截发送。图床可自行调度，客户端仅显示预期位置。
 
 ```yaml
 config_version: 2
@@ -338,9 +353,14 @@ file_field: file
 credential_ref: "clipboard-uploader/imgbed"
 imgbed:
   upload_folder: screenshots
-  upload_channel: ""
+  upload_channel: telegram
   auto_date_folder: false
   prefer_public_url: true
+  policy:
+    naming: server
+    compress: false
+    failover: false
+    preserve_name: true
 ```
 
 新预设请求对象响应，优先取 `/publicUrl`，缺失时回退至 `/url`。不偏好公开域名时使用 `/url`。保留 `/src` 和可用的 `/expiresAt`。兼容既有数组响应时按相同规则读取首项。自定义响应结构可切换到通用模式。

@@ -120,7 +120,7 @@ impl App {
             if row.url.is_empty() {
                 return Some(Source::Pending(row.original.clone()));
             }
-            return remote(&self.saved, &row.url).map(Source::Remote);
+            return remote(&self.saved, row.link.preview(&row.url)?).map(Source::Remote);
         }
         let key = id.parse::<i64>().ok()?;
         let record = self
@@ -128,7 +128,7 @@ impl App {
             .iter()
             .chain(&self.web.recent)
             .find(|r| r.id == key)?;
-        remote(&self.saved, &record.url).map(Source::Remote)
+        remote(&self.saved, record.link.preview(&record.url)?).map(Source::Remote)
     }
 
     pub(super) fn request_image(&self, msg: &Value, id: &str) {

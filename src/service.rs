@@ -1,6 +1,7 @@
 use crate::{
     capture::{self, Input, Output, Snapshot},
     config::Config,
+    imgbed::{self, Catalog, Discovery, Plan},
     pause::Pause,
     storage::{now, Record, Store},
     upload::{self, Failure, Link},
@@ -21,6 +22,7 @@ use uuid::Uuid;
 
 pub enum Command {
     Apply(Arc<Config>),
+    Discover(bool),
     Pause(Option<Duration>),
     Resume,
     Read(Option<PathBuf>),
@@ -83,16 +85,19 @@ pub struct Row {
     pub label: String,
     pub message: String,
     pub url: String,
+    pub link: Link,
 }
 pub enum Event {
     Rows(Vec<Row>, bool),
     Notice(String),
+    Catalog(String, Arc<Catalog>),
     Refresh,
     History(u64, Vec<Record>, Vec<Record>),
     Stopped(String),
 }
 struct Job {
     row: Row,
+    plan: Plan,
     shot: Option<Arc<Snapshot>>,
     target: String,
     endpoint: blake3::Hash,
@@ -116,6 +121,7 @@ impl Job {
             s.data.len().div_ceil(1024)
         );
         Self {
+            plan: s.plan.clone(),
             row: Row {
                 #[cfg(target_os = "macos")]
                 original: Arc::downgrade(&s),
@@ -124,6 +130,7 @@ impl Job {
                 label,
                 message: String::new(),
                 url: String::new(),
+                link: Default::default(),
             },
             target: c.target(),
             endpoint: blake3::hash(c.upload_url.as_bytes()),
@@ -139,6 +146,7 @@ impl Job {
     }
 }
 struct Work {
+    plan: Plan,
     epoch: u64,
     id: String,
     cfg: Arc<Config>,
@@ -203,7 +211,7 @@ fn workers(epoch: Arc<AtomicU64>) -> (Sender<Work>, Receiver<Done>) {
                     Err(Failure::Reject("配置或监听状态已变更，任务已停止".into()))
                 } else {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        upload::send(&job.client, &job.cfg, &job.bytes, || {
+                        upload::send(&job.client, &job.cfg, &job.bytes, &job.plan, || {
                             let _ = tx.send(Done::Processing(id.clone()));
                         })
                     }))
@@ -297,6 +305,7 @@ impl Recent {
         }
         self.0.push_back((
             Snapshot {
+                plan: Default::default(),
                 data: Arc::from([]),
                 hash: s.hash.clone(),
                 width: s.width,
@@ -336,6 +345,8 @@ fn run(
     } else {
         Config::default()
     })?;
+    let mut discovery = Discovery::default();
+    let (updates, metadata) = unbounded();
     let mut jobs: Vec<Job> = Vec::new();
     let mut recent = Recent::default();
     let mut latest = String::new();
@@ -424,10 +435,43 @@ fn run(
                 continue;
             }
             let Some(s) = &j.shot else { continue };
+            if c.provider == "imgbed" && c.imgbed.policy.is_some() {
+                discovery.refresh(&c, &http, &updates, false);
+                let Some((_, catalog)) = &discovery.ready else {
+                    if j.row.message.is_empty() {
+                        j.row.message = "正在核对图床配置".into();
+                        dirty = true;
+                    }
+                    continue;
+                };
+                let resolved = if let Some(params) = &j.plan.params {
+                    imgbed::verify_pinned(params, catalog).map(|_| params.clone())
+                } else {
+                    imgbed::resolve(&c, catalog, &j.plan.month, s.data.len()).map(|mut params| {
+                        if params.contains_key("serverCompress") && imgbed::animated_png(&s.data) {
+                            params.insert("serverCompress".into(), "false".into());
+                        }
+                        params
+                    })
+                };
+                match resolved {
+                    Ok(params) => j.plan.params = Some(params),
+                    Err(e) => {
+                        j.row.status = Status::Frozen;
+                        j.row.message = format!("{e} · 未发送");
+                        retain_snapshot(j, &c, db.as_ref(), "frozen");
+                        tell(Event::Notice(j.row.message.clone()));
+                        dirty = true;
+                        continue;
+                    }
+                }
+            }
             if c.cache.mode == "disk"
-                && db
-                    .as_ref()
-                    .is_none_or(|d| d.stage(&j.row.id, "sending", now() + 86400).is_err())
+                && db.as_ref().is_none_or(|d| {
+                    d.save_plan(&j.row.id, &j.plan)
+                        .and_then(|_| d.stage(&j.row.id, "sending", now() + 86400))
+                        .is_err()
+                })
             {
                 j.row.status = Status::Failed;
                 j.row.message = "无法提交持久化状态".into();
@@ -441,6 +485,7 @@ fn run(
             j.row.status = Status::Uploading;
             j.row.message.clear();
             work.send(Work {
+                plan: j.plan.clone(),
                 epoch: generation,
                 cfg: c.clone(),
                 client: http.clone(),
@@ -482,6 +527,7 @@ fn run(
         // Keep control messages ahead of pending snapshots, even under a burst of captures.
         enum Wake {
             Control(Result<Command, RecvError>),
+            Metadata(Result<(String, Arc<Catalog>), RecvError>),
             Upload(Result<Done, RecvError>),
             Capture(Result<Output, RecvError>),
             Deadline,
@@ -489,11 +535,24 @@ fn run(
         let wake = select_biased! {
             recv(commands) -> m => Wake::Control(m),
             recv(done) -> m => Wake::Upload(m),
+            recv(metadata) -> m => Wake::Metadata(m),
             recv(shots) -> m => Wake::Capture(m),
             default(deadline.saturating_duration_since(Instant::now())) => Wake::Deadline,
         };
         match wake {
+            Wake::Metadata(Ok((key, info))) if key == c.target() => {
+                discovery.loading = false;
+                discovery.ready = Some((Instant::now(), info.clone()));
+                tell(Event::Catalog(key, info));
+            }
+            Wake::Metadata(_) => {}
             Wake::Control(cmd) => match cmd {
+                Ok(Command::Discover(force)) if valid && c.provider == "imgbed" => {
+                    discovery.refresh(&c, &http, &updates, force);
+                    if let Some((_, info)) = &discovery.ready {
+                        tell(Event::Catalog(c.target(), info.clone()));
+                    }
+                }
                 Err(_) | Ok(Command::Stop) => {
                     epoch.fetch_add(1, Ordering::AcqRel);
                     let _ = input.send(Input::Stop);
@@ -505,13 +564,18 @@ fn run(
                             .list(offset, size, &query)
                             .and_then(|list| Ok((list, d.list(0, 5, "")?)))
                         {
-                            Ok((list, top)) => tell(Event::History(
-                                seq,
-                                list,
-                                top.into_iter()
-                                    .filter(|r| upload::safe_link(&r.url))
-                                    .collect(),
-                            )),
+                            Ok((mut list, mut top)) => {
+                                for row in list.iter_mut().chain(top.iter_mut()) {
+                                    row.link.select(&c, &mut row.url);
+                                }
+                                tell(Event::History(
+                                    seq,
+                                    list,
+                                    top.into_iter()
+                                        .filter(|r| upload::safe_link(&r.url))
+                                        .collect(),
+                                ))
+                            }
                             Err(_) => tell(Event::Notice("历史读取失败".into())),
                         }
                     }
@@ -533,6 +597,9 @@ fn run(
                     valid = new.validate().is_ok();
                     if valid {
                         http = upload::client(&new)?;
+                    }
+                    if new.target() != c.target() {
+                        discovery = Discovery::default();
                     }
                     c = new;
                     generation += 1;
@@ -602,7 +669,8 @@ fn run(
                                 }
                             }
                             j.row.status = Status::Success;
-                            j.row.url = link.url;
+                            j.row.url = link.url.clone();
+                            j.row.link = link;
                             j.row.message = if !saved && c.history.enabled {
                                 "解析成功 · 历史未保存".into()
                             } else {
@@ -736,6 +804,7 @@ fn run(
                         }
                         j.row.status = Status::Success;
                         j.row.url = link.url.clone();
+                        j.row.link = link.clone();
                         let mut msg = "上传成功".to_string();
                         if !saved && c.history.enabled {
                             msg.push_str(" · 历史未保存");
