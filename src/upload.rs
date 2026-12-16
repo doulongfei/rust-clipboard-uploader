@@ -1,5 +1,5 @@
 use crate::config::{self, Config, Mapping};
-use crate::imgbed::{self,Plan};
+use crate::imgbed::{self, Plan};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{
@@ -10,7 +10,7 @@ use reqwest::{
 use serde_json::Value;
 use std::{io::Read, time::Duration};
 
-#[derive(Clone, Debug, Default, serde::Serialize,serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Link {
     pub url: String,
@@ -21,19 +21,35 @@ pub struct Link {
     pub expires_at: String,
 }
 impl Link {
-    #[cfg(target_os="macos")]
-    pub fn preview<'a>(&'a self,display:&'a str)->Option<&'a str>{
-        (!self.expired()).then_some(if self.original_url.is_empty(){display}else{&self.original_url})
+    #[cfg(target_os = "macos")]
+    pub fn preview<'a>(&'a self, display: &'a str) -> Option<&'a str> {
+        (!self.expired()).then_some(if self.original_url.is_empty() {
+            display
+        } else {
+            &self.original_url
+        })
     }
-    pub fn select(&self,c:&Config,display:&mut String){
-        if c.provider!="imgbed" || self.original_url.is_empty(){return;}
-        if absolute(&self.original_url).is_ok_and(|u| absolute(&c.upload_url).is_ok_and(|v|v.origin()==u.origin())) {
-            *display=if c.imgbed.prefer_public_url && safe_link(&self.public_url){self.public_url.clone()}else{self.original_url.clone()};
+    pub fn select(&self, c: &Config, display: &mut String) {
+        if c.provider != "imgbed" || self.original_url.is_empty() {
+            return;
+        }
+        if absolute(&self.original_url)
+            .is_ok_and(|u| absolute(&c.upload_url).is_ok_and(|v| v.origin() == u.origin()))
+        {
+            *display = if c.imgbed.prefer_public_url && safe_link(&self.public_url) {
+                self.public_url.clone()
+            } else {
+                self.original_url.clone()
+            };
         }
     }
-    pub fn expired(&self)->bool{
-        self.expires_at.parse::<i64>().ok().is_some_and(|n|n>0 && n<=chrono::Utc::now().timestamp_millis()) ||
-        chrono::DateTime::parse_from_rfc3339(&self.expires_at).is_ok_and(|t|t<=chrono::Utc::now())
+    pub fn expired(&self) -> bool {
+        self.expires_at
+            .parse::<i64>()
+            .ok()
+            .is_some_and(|n| n > 0 && n <= chrono::Utc::now().timestamp_millis())
+            || chrono::DateTime::parse_from_rfc3339(&self.expires_at)
+                .is_ok_and(|t| t <= chrono::Utc::now())
     }
 }
 #[derive(Debug, thiserror::Error)]
@@ -181,7 +197,7 @@ fn mapped(c: &Config, v: &Value, m: &Mapping) -> Result<Link> {
         };
         return Ok(Link {
             url: resolve_response(c, s, m.base_url.as_deref())?,
-            original_url:String::new(),
+            original_url: String::new(),
             src: read_field(v, &m.src),
             public_url: read_field(v, &m.public_url),
             file_name: read_field(v, &m.file_name),
@@ -224,17 +240,42 @@ pub fn parse(c: &Config, text: &str) -> Result<Link> {
     if c.provider == "imgbed" || plain {
         let origin = absolute(&c.upload_url)?.origin();
         let src = item["src"].as_str().unwrap_or_default();
-        let public = item["publicUrl"].as_str().filter(|v|safe_link(v)).unwrap_or_default();
-        let url = item["url"].as_str().filter(|v|safe_link(v)).unwrap_or_default();
-        let source=resolve(src,Some(&origin.ascii_serialization())).unwrap_or_default();
-        let original_url=[url, source.as_str()].into_iter().find(|s| {
-            absolute(s).is_ok_and(|u|u.origin()==origin && u.path().starts_with("/file/") && u.query().is_none() && u.fragment().is_none())
-        }).unwrap_or_default().to_owned();
-        let primary=if c.imgbed.prefer_public_url && c.provider=="imgbed" {public}else{""};
-        let url = [primary,url,source.as_str(),public].into_iter().find(|s|!s.is_empty()).context("响应缺少有效链接")?;
+        let public = item["publicUrl"]
+            .as_str()
+            .filter(|v| safe_link(v))
+            .unwrap_or_default();
+        let url = item["url"]
+            .as_str()
+            .filter(|v| safe_link(v))
+            .unwrap_or_default();
+        let source = resolve(src, Some(&origin.ascii_serialization())).unwrap_or_default();
+        let original_url = [url, source.as_str()]
+            .into_iter()
+            .find(|s| {
+                absolute(s).is_ok_and(|u| {
+                    u.origin() == origin
+                        && u.path().starts_with("/file/")
+                        && u.query().is_none()
+                        && u.fragment().is_none()
+                })
+            })
+            .unwrap_or_default()
+            .to_owned();
+        let primary = if c.imgbed.prefer_public_url && c.provider == "imgbed" {
+            public
+        } else {
+            ""
+        };
+        let url = [primary, if c.provider=="imgbed"{&original_url}else{""}, url, source.as_str(), public]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .context("响应缺少有效链接")?;
         return Ok(Link {
-            url:url.into(),original_url,src:src.into(),public_url:public.into(),
-            expires_at:expiry(item,&Some("/expiresAt".into())),
+            url: url.into(),
+            original_url,
+            src: src.into(),
+            public_url: public.into(),
+            expires_at: expiry(item, &Some("/expiresAt".into())),
             ..Default::default()
         });
     }
@@ -265,10 +306,10 @@ fn json_body(c: &Config, data: &[u8]) -> Result<Value> {
     obj.insert(key, Value::String(STANDARD.encode(data)));
     Ok(v)
 }
-fn endpoint(c:&Config)->Result<Url>{
-    planned_endpoint(c,&Plan::default())
+fn endpoint(c: &Config) -> Result<Url> {
+    planned_endpoint(c, &Plan::default())
 }
-pub fn planned_endpoint(c: &Config, plan:&Plan) -> Result<Url> {
+pub fn planned_endpoint(c: &Config, plan: &Plan) -> Result<Url> {
     let mut url = absolute(&c.upload_url)?;
     ensure!(url.fragment().is_none(), "地址不能包含锚点");
     ensure!(
@@ -301,26 +342,32 @@ pub fn planned_endpoint(c: &Config, plan:&Plan) -> Result<Url> {
                 "请只在一个位置配置 authCode"
             );
         }
-        if let Some(params)=&plan.params {
-            ensure!(c.imgbed.policy.is_some() && params.keys().all(|k|imgbed::reserved(k) && k!="authCode"),"无效的上传计划");
-            pairs=params.clone();
+        if let Some(params) = &plan.params {
+            ensure!(
+                c.imgbed.policy.is_some()
+                    && params
+                        .keys()
+                        .all(|k| imgbed::reserved(k) && k != "authCode"),
+                "无效的上传计划"
+            );
+            pairs = params.clone();
         } else {
-        let mut path = c.imgbed.upload_folder.trim_matches('/').to_owned();
-        if c.imgbed.auto_date_folder {
-            if !path.is_empty() {
-                path.push('/');
+            let mut path = c.imgbed.upload_folder.trim_matches('/').to_owned();
+            if c.imgbed.auto_date_folder {
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(&plan.month);
             }
-            path.push_str(&plan.month);
-        }
-        if !path.is_empty() {
-            pairs.insert("uploadFolder".into(), path);
-        }
-        if !c.imgbed.upload_channel.is_empty() {
-            pairs.insert("uploadChannel".into(), c.imgbed.upload_channel.clone());
-        }
-        if !url.query_pairs().any(|(k, _)| k == "responseFormat") {
-            pairs.insert("responseFormat".into(), "object".into());
-        }
+            if !path.is_empty() {
+                pairs.insert("uploadFolder".into(), path);
+            }
+            if !c.imgbed.upload_channel.is_empty() {
+                pairs.insert("uploadChannel".into(), c.imgbed.upload_channel.clone());
+            }
+            if !url.query_pairs().any(|(k, _)| k == "responseFormat") {
+                pairs.insert("responseFormat".into(), "object".into());
+            }
         }
     }
     for (key, val) in pairs {
@@ -433,7 +480,7 @@ pub fn client(c: &Config) -> Result<Client> {
         .pool_idle_timeout(Duration::from_secs(30))
         .build()?)
 }
-pub fn credential(mut r:RequestBuilder,c:&Config)->Result<RequestBuilder>{
+pub fn credential(mut r: RequestBuilder, c: &Config) -> Result<RequestBuilder> {
     if let Some(id) = &c.credential_ref {
         let mut v = HeaderValue::from_str(&format!("{}{}", c.auth.prefix, config::secret(id)?))?;
         v.set_sensitive(true);
@@ -442,10 +489,16 @@ pub fn credential(mut r:RequestBuilder,c:&Config)->Result<RequestBuilder>{
     Ok(r)
 }
 fn request(client: &Client, c: &Config, data: &[u8], plan: &Plan) -> Result<RequestBuilder> {
-    let webp=c.image.format=="webp";
-    ensure!(c.provider!="imgbed" || c.imgbed.policy.is_none() || plan.params.is_some(),"尚未解析上传目标");
-    let url = planned_endpoint(c,plan)?;
-    let hf=c.provider=="imgbed" && url.query_pairs().any(|(k,v)| k=="uploadChannel" && v=="huggingface");
+    let webp = c.image.format == "webp";
+    ensure!(
+        c.provider != "imgbed" || c.imgbed.policy.is_none() || plan.params.is_some(),
+        "尚未解析上传目标"
+    );
+    let url = planned_endpoint(c, plan)?;
+    let hf = c.provider == "imgbed"
+        && url
+            .query_pairs()
+            .any(|(k, v)| k == "uploadChannel" && v == "huggingface");
     let mut r = if c.method == "PUT" {
         client.put(url)
     } else {
@@ -454,15 +507,18 @@ fn request(client: &Client, c: &Config, data: &[u8], plan: &Plan) -> Result<Requ
     for (k, v) in &c.headers {
         r = r.header(k.as_str(), v.as_str());
     }
-    r=credential(r,c)?;
+    r = credential(r, c)?;
     let (mime, name) = if webp {
         ("image/webp", "clipboard.webp")
     } else {
         ("image/png", "screenshot.png")
     };
-    let name = if c.provider=="imgbed" && c.imgbed.policy.as_ref().is_some_and(|p|p.preserve_name){
-        format!("{}.{}",plan.name,if webp {"webp"}else{"png"})
-    }else{name.to_owned()};
+    let name =
+        if c.provider == "imgbed" && c.imgbed.policy.as_ref().is_some_and(|p| p.preserve_name) {
+            format!("{}.{}", plan.name, if webp { "webp" } else { "png" })
+        } else {
+            name.to_owned()
+        };
     Ok(match c.request.body.as_str() {
         "json_base64" => r.json(&json_body(c, data)?),
         "binary" => r.header("Content-Type", mime).body(data.to_vec()),
@@ -471,11 +527,14 @@ fn request(client: &Client, c: &Config, data: &[u8], plan: &Plan) -> Result<Requ
                 .file_name(name)
                 .mime_str(mime)?;
             let mut form = multipart::Form::new().part(c.file_field.clone(), file);
-            if hf{
-                let digest=ring::digest::digest(&ring::digest::SHA256,data);
-                let mut hex=String::with_capacity(64);
-                for byte in digest.as_ref(){ use std::fmt::Write; write!(&mut hex,"{byte:02x}")?; }
-                form=form.text("sha256",hex);
+            if hf {
+                let digest = ring::digest::digest(&ring::digest::SHA256, data);
+                let mut hex = String::with_capacity(64);
+                for byte in digest.as_ref() {
+                    use std::fmt::Write;
+                    write!(&mut hex, "{byte:02x}")?;
+                }
+                form = form.text("sha256", hex);
             }
             for (k, v) in &c.request.fields {
                 form = form.text(k.clone(), v.clone());
@@ -488,12 +547,11 @@ pub fn send(
     client: &Client,
     c: &Config,
     data: &[u8],
-    plan:&Plan,
+    plan: &Plan,
     processing: impl FnOnce(),
 ) -> std::result::Result<Link, Failure> {
     use Failure::*;
-    let req =
-        request(client, c, data, plan).map_err(|e| Reject(e.to_string()))?;
+    let req = request(client, c, data, plan).map_err(|e| Reject(e.to_string()))?;
     let resp = req.send().map_err(|e| {
         let mut source: Option<&dyn std::error::Error> = Some(&e);
         while let Some(err) = source {

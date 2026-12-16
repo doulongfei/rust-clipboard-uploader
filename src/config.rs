@@ -339,8 +339,8 @@ impl Config {
 #[cfg(target_os = "macos")]
 const SERVICE: &str = "com.doulongfei.clipboard-uploader";
 #[cfg(target_os = "macos")]
-pub fn remove_new_secret(id:&str) {
-    let _=security_framework::passwords::delete_generic_password(SERVICE,id);
+pub fn remove_new_secret(id: &str) {
+    let _ = security_framework::passwords::delete_generic_password(SERVICE, id);
 }
 #[cfg(target_os = "macos")]
 pub fn set_secret(id: &str, s: &str) -> Result<()> {

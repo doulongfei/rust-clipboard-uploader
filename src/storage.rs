@@ -76,7 +76,10 @@ impl Store {
         let mut q=self.0.prepare("SELECT h.id,h.url,h.uploaded_at,m.thumb,coalesce(m.source,''),h.src,coalesce(m.width,0),coalesce(m.height,0),m.extra FROM history h LEFT JOIN metadata m ON h.id=m.history_id WHERE instr(lower(h.url||' '||h.uploaded_at),lower(?1))>0 ORDER BY h.id DESC LIMIT ?2 OFFSET ?3")?;
         let rows = q.query_map(params![search, limit, offset], |r| {
             Ok(Record {
-                link:r.get::<_,Option<String>>(8)?.and_then(|s|serde_json::from_str(&s).ok()).unwrap_or_default(),
+                link: r
+                    .get::<_, Option<String>>(8)?
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default(),
                 id: r.get(0)?,
                 url: r.get(1)?,
                 date: r.get(2)?,
@@ -170,7 +173,7 @@ impl Store {
             used + s.data.len() <= c.cache.disk_limit_mb * 1048576,
             "磁盘队列已满"
         );
-        let tx=self.0.unchecked_transaction()?;
+        let tx = self.0.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO pending VALUES(?1,?2,?3,?4,?5,?6,?7,'queued',?8)",
             params![
@@ -184,12 +187,18 @@ impl Store {
                 now() + 86400
             ],
         )?;
-        tx.execute("INSERT INTO pending_plans VALUES(?1,?2)",params![id,serde_json::to_string(&s.plan)?])?;
+        tx.execute(
+            "INSERT INTO pending_plans VALUES(?1,?2)",
+            params![id, serde_json::to_string(&s.plan)?],
+        )?;
         tx.commit()?;
         Ok(())
     }
-    pub fn save_plan(&self,id:&str,plan:&crate::imgbed::Plan)->Result<()>{
-        self.0.execute("INSERT OR REPLACE INTO pending_plans VALUES(?1,?2)",params![id,serde_json::to_string(plan)?])?;
+    pub fn save_plan(&self, id: &str, plan: &crate::imgbed::Plan) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO pending_plans VALUES(?1,?2)",
+            params![id, serde_json::to_string(plan)?],
+        )?;
         Ok(())
     }
     pub fn stage(&self, id: &str, state: &str, expiry: i64) -> Result<()> {
@@ -220,8 +229,8 @@ impl Store {
             }
             let data: Vec<u8> = r.get(1)?;
             let mut s = Snapshot::new(data, r.get(4)?, r.get(5)?, "恢复");
-            if let Some(plan)=r.get::<_,Option<String>>(9)? {
-                s.plan=serde_json::from_str(&plan).context("无法恢复上传计划")?;
+            if let Some(plan) = r.get::<_, Option<String>>(9)? {
+                s.plan = serde_json::from_str(&plan).context("无法恢复上传计划")?;
             }
             ensure!(
                 s.hash == r.get::<_, String>(2)?,

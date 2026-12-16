@@ -158,7 +158,7 @@ impl App {
         let mut app = Self {
             #[cfg(target_os = "macos")]
             web: desktop::Desktop::default(),
-            catalog:None,
+            catalog: None,
             service: Service::start(saved.clone(), ctx.clone()),
             events: crate::events(ctx),
             tray,
@@ -234,19 +234,23 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         if !self.secret.is_empty() {
-            let id=c.credential_ref.as_deref().unwrap();
-            if let Err(e)=config::set_secret(id,&self.secret){
+            let id = c.credential_ref.as_deref().unwrap();
+            if let Err(e) = config::set_secret(id, &self.secret) {
                 config::remove_new_secret(id);
                 return Err(e);
             }
         }
         let hot = c.hotkey != self.saved.hotkey;
-        if let Err(e)=c.save(){
+        if let Err(e) = c.save() {
             #[cfg(target_os = "macos")]
-            if !self.secret.is_empty(){config::remove_new_secret(c.credential_ref.as_deref().unwrap());}
+            if !self.secret.is_empty() {
+                config::remove_new_secret(c.credential_ref.as_deref().unwrap());
+            }
             return Err(e);
         }
-        if c.target()!=self.saved.target(){self.catalog=None;}
+        if c.target() != self.saved.target() {
+            self.catalog = None;
+        }
         self.secret.clear();
         self.valid = ready;
         self.reviewed = None;
@@ -300,11 +304,13 @@ impl App {
                     }
                     self.paused = p
                 }
-                Event::Catalog(key,info)=>{
-                    if key==self.saved.target(){
-                        self.catalog=Some(info);
+                Event::Catalog(key, info) => {
+                    if key == self.saved.target() {
+                        self.catalog = Some(info);
                         #[cfg(target_os = "macos")]
-                        {self.web.catalog_dirty=true;}
+                        {
+                            self.web.catalog_dirty = true;
+                        }
                     }
                 }
                 Event::Notice(msg) => self.notice = msg,
@@ -667,9 +673,9 @@ impl App {
                 );
                 if before != c.provider {
                     c.headers.clear();
-                    c.auth=Default::default();
-                    c.credential_ref=None;
-                    c.imgbed=Default::default();
+                    c.auth = Default::default();
+                    c.credential_ref = None;
+                    c.imgbed = Default::default();
                     c.upload_url.clear();
                     self.secret.clear();
                     c.method = "POST".into();
@@ -704,13 +710,28 @@ impl App {
                         &mut c.imgbed.upload_channel,
                         "telegram / cfr2 / s3 / discord / huggingface / webdav",
                     );
-                    if self.saved.provider=="imgbed" && self.valid && ui.button("刷新已保存站点的图床配置").clicked(){ self.service.send(Command::Discover(true)); }
-                    if let Some(info)=&self.catalog {ui.label(format!("已读取 {} {}",info.checked,info.errors.join(" · ")));}
-                    if let Some(policy)=&mut c.imgbed.policy {
-                        ui.checkbox(&mut policy.follow_folder,"跟随网页目录");
-                        if policy.follow_folder {c.imgbed.upload_folder.clear();}
-                        if c.imgbed.upload_channel=="telegram" {ui.checkbox(&mut policy.compress,"Telegram 图片压缩");}
-                        ui.checkbox(&mut policy.failover,"允许失败后切换存储渠道");
+                    if self.saved.provider == "imgbed"
+                        && self.valid
+                        && ui.button("刷新已保存站点的图床配置").clicked()
+                    {
+                        self.service.send(Command::Discover(true));
+                    }
+                    if let Some(info) = &self.catalog {
+                        ui.label(format!(
+                            "已读取 {} {}",
+                            info.checked,
+                            info.errors.join(" · ")
+                        ));
+                    }
+                    if let Some(policy) = &mut c.imgbed.policy {
+                        ui.checkbox(&mut policy.follow_folder, "跟随网页目录");
+                        if policy.follow_folder {
+                            c.imgbed.upload_folder.clear();
+                        }
+                        if c.imgbed.upload_channel == "telegram" {
+                            ui.checkbox(&mut policy.compress, "Telegram 图片压缩");
+                        }
+                        ui.checkbox(&mut policy.failover, "允许失败后切换存储渠道");
                         ui.label("命名和有效期可在高级配置中修改");
                     }
                     ui.checkbox(&mut c.imgbed.auto_date_folder, "按年和月份分目录");

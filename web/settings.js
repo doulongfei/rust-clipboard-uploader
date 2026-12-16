@@ -32,10 +32,6 @@ function inputPair(k, i, j, v, p) {
       (k === 'headers' && j ? 'type="password" autocomplete="off"' : '') + '>';
 }
 
-const channels = {'':'服务端选择',telegram:'Telegram',cfr2:'Cloudflare R2',s3:'S3',discord:'Discord',huggingface:'Hugging Face',webdav:'WebDAV'};
-const naming = {'':'默认',default:'默认命名',origin:'原文件名',index:'序号',short:'短文件名'};
-const bedFields = ['serverCompress','autoRetry','channelName','uploadNameType','namingPolicy'];
-const bedKeys = [...bedFields, 'uploadFolder','uploadChannel','authCode'];
 function dropdown(k, values, title) {
   const choices = Object.entries(values);
   if (!choices.some(([v]) => v === draft[k])) choices.push([draft[k],draft[k]]);
@@ -48,84 +44,18 @@ function bedParams(address) {
   try { return new URL(address).searchParams; } catch { return null; }
 }
 
-// The import is explicit. Keep unrelated parameters byte-for-byte, including their ordering.
-function extractBed() {
-  const address = draft.address.trim();
-  const url = new URL(address);
-  const p = url.searchParams;
-  if (url.hash || url.username || url.password) throw Error('请检查上传地址');
-  if (!bedKeys.some(k => p.has(k))) throw Error('没有可提取的 imgBed 参数');
-  for (const k of bedKeys) {
-    if (new Set(p.getAll(k)).size > 1) throw Error(k + ' 存在多个值，请先核对');
-  }
-  for (const k of ['autoRetry','serverCompress']) {
-    if (p.has(k) && !['true','false'].includes(p.get(k))) throw Error(k + ' 只支持 true 或 false');
-  }
-  if (p.has('namingPolicy') && p.get('namingPolicy') !== 'auto') throw Error('请检查 namingPolicy');
-  const key = p.get('authCode');
-  if (p.has('authCode') && (!key || url.protocol !== 'https:')) throw Error('请使用 HTTPS 并填写有效的 authCode');
-  if (draft.key) throw Error('请先移除原凭证，提取后再按需关联');
-  const rest = url.search.slice(1).split('&').filter(pair => !bedKeys.includes(decodeURIComponent(pair.split('=')[0])));
-  draft.address = address.split('?')[0] + (rest.length ? '?' + rest.join('&') : '');
-  if (p.has('uploadChannel')) draft.channel = p.get('uploadChannel');
-  if (p.has('uploadFolder')) draft.folder = p.get('uploadFolder');
-  if (p.has('serverCompress')) draft.compress = p.get('serverCompress') === 'true';
-  if (p.has('autoRetry')) draft.failover = p.get('autoRetry') === 'true';
-  if (p.has('channelName')) draft.channelName = p.get('channelName');
-  if (p.has('uploadNameType')) draft.nameType = p.get('uploadNameType');
-  if (p.has('namingPolicy')) draft.aiNaming = true;
-  if (key) {
-    draft.header = 'authCode';
-    draft.prefix = '';
-    draft.authType = 'authCode';
-    draft.key = credentialDraft = true;
-    send('importKey', {address:draft.address, value:key});
-  }
-  changed();
-  draw(true);
-  toast('参数已提取，请核对后保存');
-}
-
-function bedQuery(d, before, c) {
-  const p = bedParams(d.address);
-  const old = c.provider === 'imgbed' ? c.request.query : {};
-  const result = {};
-  for (const [k,value,changed,needed] of [
-    ['serverCompress',String(d.compress),d.compress !== before.compress,!d.compress],
-    ['autoRetry',String(d.failover),d.failover !== before.failover,!d.failover],
-    ['channelName',d.channelName.trim(),d.channelName !== before.channelName,!!d.channelName.trim()],
-    ['uploadNameType',d.nameType,d.nameType !== before.nameType,!!d.nameType],
-    ['namingPolicy',d.aiNaming ? 'auto' : '',d.aiNaming !== before.aiNaming,d.aiNaming]
-  ]) {
-    if (p?.has(k)) {
-      if ((changed && p.get(k) !== value) || d.address !== c.upload_url) throw Error('请先从地址提取参数，再修改专用设置');
-      if (k in old) result[k] = old[k];
-    } else if (needed || (k in old && value)) result[k] = value;
-  }
-  return result;
-}
-
 function providers() {
   let bed = draft.provider === 'imgBed';
   let chooseP = (name, tag, ic, sel) => button('<span class="cloud">' + icon(ic) + '</span><span class="grow"><b>' + name +
       '</b><span class="small">' + tag + '</span></span><span class="pickmark">' + (sel ? icon('check') : '') + '</span>', 'provider:' +
       name, '', sel ? 'selected' : '');
-  let address = box('上传目标', pref('上传地址', bed ? '填写 /upload 地址。旧地址可提取参数，授权码在保存后写入钥匙串。' : '填写完整的上传接口地址',
-      input('address', 'https://img.example.com/upload', 'url') + (bed ? button('提取参数', 'extractBed', '', 'btn sm') : '')) +
-      (bed ? pref('鉴权方式', '授权码使用 authCode 请求头，API Token 选择 Bearer', control('authType')) : '') +
-      pref('访问凭证', credentialDraft ? '等待保存到钥匙串' : draft.key ? '已关联钥匙串' : bed ? '可选，密钥不写入上传地址' : '可选，默认使用 Bearer Token', draft.key ? button('更换', 'key', 'lock', 'btn sm') +
-      button('移除', 'unlink', '', 'btn sm') : button('关联凭证', 'key', 'lock', 'btn sm')) +
-      (bed ? pref('上传目录', '可留空，使用图床默认目录', input('folder', 'screenshots')) + sw('monthly', '按年、月自动归档', '例如 screenshots/2026/12') +
-      pref('存储渠道', '指定存储服务，无需在地址里重复填写', dropdown('channel', channels, '存储渠道')) +
-      pref('渠道实例', '选填，对应图床配置的 channelName', input('channelName', '自动选择')) +
-      sw('compress', 'Telegram 图片压缩', '关闭后按文件发送，保留截图文字细节') +
-      sw('failover', '图床自动重试', '渠道失败后允许图床尝试其他渠道，独立于客户端重试') +
-      pref('文件命名', '由图床生成文件名', dropdown('nameType', naming, '文件命名')) +
-      sw('aiNaming', '自动命名', '使用图床的自动命名策略，需服务端支持') +
-      sw('pub', '优先复制公开链接', '未返回 publicUrl 时使用原始链接') : pref('请求方法', '', control('method')) + pref('请求体', '', control('body')) +
+  const credentials = pref('访问凭证', credentialDraft ? '等待保存到钥匙串' : draft.key ? '已关联钥匙串' : '未关联 · 无凭证', draft.key ? button('更换', 'key', 'lock', 'btn sm') +
+      button('移除', 'unlink', '', 'btn sm') : button('关联凭证', 'key', 'lock', 'btn sm'));
+  let address = bed ? bedPage(credentials) : box('上传目标', pref('上传地址', '填写完整的上传接口地址',
+      input('address', 'https://img.example.com/upload', 'url')) + credentials + pref('请求方法', '', control('method')) + pref('请求体', '', control('body')) +
       (draft.body === '表单' ? pref('文件字段', '', input('fileField', 'file')) : draft.body === 'JSON Base64' ? pref('图片写入路径', '使用 JSON Pointer', input('pointer', '/image')) +
       pref('JSON 模板', '图片字段需留空，不写入模板', '<textarea class="code" rows="3" data-bind="template">' + esc(draft.template) +
-      '</textarea>') : '')));
+      '</textarea>') : ''));
   let auth = part('鉴权与附加参数', '<div class="formbox">' + pref('请求头' +
       (bed ? '' : '、Query 与表单参数'), '凭证 Header 及请求参数', button(authOpen ? '收起' : '展开', 'auth', authOpen ? 'up' : 'down', 'link i14')) +
       (authOpen ? (!bed || draft.authType === '自定义' ? pref('凭证 Header', '', input('header', 'Authorization')) + pref('认证前缀', 'Bearer 后保留一个空格', input('prefix', 'Bearer ')) : '') +
@@ -136,7 +66,7 @@ function providers() {
       pref('相对链接基址', '返回相对路径时填写', input('base', 'https://img.example.com')) + sw('testStatus', '校验业务状态', '按 JSON 类型精确比较') +
       (draft.testStatus ? pref('状态字段', '', input('code', '/code')) + pref('期望值', '数字 0 和字符串 "0" 不同', input('value', '0')) : '')));
   return '<div class="settings">' + part('选择接口', '<div class="provider">' + chooseP('imgBed', '自建图床专用配置', 'cloud', bed) +
-      chooseP('通用 HTTP', '自定义请求和响应解析', 'code', !bed) + '</div>') + address + '<div id="targetNotice">' + targetNotice() + '</div>' +
+      chooseP('通用 HTTP', '自定义请求和响应解析', 'code', !bed) + '</div>') + address + (bed ? '' : '<div id="targetNotice">' + targetNotice() + '</div>') +
       auth + parse + box('接口测试', pref('离线解析', '用返回样例验证草稿中的解析规则', button('解析样例', 'parse', 'code', 'btn sm')) + pref('测试上传', '向已保存的 ' +
       esc(host()) + ' 发送 16 × 16 图片，会在图床创建文件', button('测试上传', 'test', 'play', 'btn sm', valid && !dirty ? '' : 'disabled'))) +
       '</div>';
@@ -145,7 +75,7 @@ function providers() {
 function targetNotice() {
   const params = bedParams(draft.address);
   if (draft.provider === 'imgBed' && bedKeys.some(key => params?.has(key))) {
-    return notice('地址中已有图床参数。点击「提取参数」可将它们移入表单，并将授权码改由钥匙串管理。', 'warn');
+    return notice('地址中已有图床参数。点击「导入旧地址」可将它们移入表单，并将授权码改由钥匙串管理。', 'warn');
   }
   return (draft.address !== cfg.address || !valid) && draft.address ? notice('保存前请确认新地址和所有附加参数，旧凭证不会自动带入。' +
       (/^http:/i.test(draft.address) ? '该接口使用未加密的 HTTP。' : ''), 'warn') : '';
@@ -210,8 +140,7 @@ function form(c) {
   return {
     provider: c.provider === 'imgbed' ? 'imgBed' : '通用 HTTP',
     address: c.upload_url,
-    folder: a.upload_folder,
-    channel: a.upload_channel,
+    ...bedForm(c,param),
     monthly: a.auto_date_folder,
     pub: a.prefer_public_url,
     key: !!c.credential_ref,
@@ -245,11 +174,6 @@ function form(c) {
     maxSize: c.image.max_size_mb,
     history: h.enabled,
     network: h.network_preview ?? (c.provider === 'imgbed'),
-    compress: (param('serverCompress') ?? (c.provider === 'imgbed' && c.upload_url ? 'true' : 'false')) === 'true',
-    failover: param('autoRetry') !== 'false',
-    channelName: param('channelName') || '',
-    nameType: param('uploadNameType') || '',
-    aiNaming: param('namingPolicy') === 'auto',
     authType: c.auth.header.toLowerCase() === 'authcode' && !c.auth.prefix ? 'authCode' :
       c.auth.header.toLowerCase() === 'authorization' && c.auth.prefix === 'Bearer ' ? 'Bearer' : '自定义',
     retention: h.retention_days,
@@ -278,18 +202,14 @@ function configuration() {
     bed = d.provider === 'imgBed';
   const before = form(c);
   if (bed && d.address.trim() !== c.upload_url && bedParams(d.address)?.has('authCode')) {
-    throw Error('请点击「提取参数」，将地址中的授权码改由钥匙串管理');
+    throw Error('请点击「导入旧地址」，将地址中的授权码改由钥匙串管理');
   }
   c.provider = bed ? 'imgbed' : 'custom_http';
   c.upload_url = d.address.trim();
   c.method = bed ? 'POST' : d.method;
   c.file_field = bed ? 'file' : d.fileField;
-  c.imgbed = {
-    upload_folder: d.folder,
-    upload_channel: d.channel,
-    auto_date_folder: d.monthly,
-    prefer_public_url: d.pub
-  };
+  if (bed) applyBed(c,d,before);
+  else if (baseConfig.provider!=='custom_http') c.imgbed = clone(emptyBed);
   c.auth = {
     header: d.header,
     prefix: d.prefix
@@ -298,12 +218,14 @@ function configuration() {
   if (!d.key || credentialDraft) c.credential_ref = null;
   c.request.body = bed ? 'multipart' : bodies[options.body.indexOf(d.body)];
   c.request.fields = c.request.body === 'multipart' ? fields(d.fields) : {};
-  c.request.query = bed ? bedQuery(d, before, baseConfig) : fields(d.params);
+  if (!bed) {
+  c.request.query = fields(d.params);
   c.request.image_pointer = d.pointer;
   try {
     c.request.json = JSON.parse(d.template);
   } catch {
     throw Error('请检查 JSON 请求模板');
+  }
   }
   if (!bed && d.response === '高级映射') {
     let success = null;
@@ -329,7 +251,7 @@ function configuration() {
     };
   } else if (!bed) {
     c.response_map = null;
-    if (d.simple !== before.simple || before.response !== d.response) c.response = d.simple;
+    if (baseConfig.provider!==c.provider || d.simple !== before.simple || before.response !== d.response) c.response = d.simple;
   }
   c.auto_watch = d.watch;
   c.watch_directory = d.watchFolder ? d.dir : null;
@@ -367,7 +289,7 @@ function save(confirmed = false) {
   const changedUrl = c.upload_url !== saved.upload_url;
   const plain = /^http:/i.test(c.upload_url);
   const old = host(c.upload_url) === '0x0.st';
-  if (!confirmed && (changedUrl || plain && !saved.confirm_http || old && !saved.confirmed_legacy_host)) {
+  if (!confirmed && (changedUrl || (c.provider==='imgbed' && c.imgbed.policy && !saved.imgbed.policy) || plain && !saved.confirm_http || old && !saved.confirmed_legacy_host)) {
     const info = c.upload_url ? '上传目标为 <b>' + esc(c.upload_url.split('?')[0]) + '</b>。请核对地址、请求头、凭证及所有参数。' +
         (plain ? '<br>此接口使用明文 HTTP，图片和凭证可能被他人读取。' : '') + (old ? '<br>这是旧版默认图床，请确认仍要使用。' : '') : '将关闭自动监听并移除请求参数、请求头及凭证引用。';
     return confirmBox('确认变更上传目标？', info, '确认保存', 'saveConfirmed');
