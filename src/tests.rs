@@ -398,3 +398,22 @@ fn sqlite_full_does_not_partially_cache_a_snapshot() {
     assert!(db.cache(&c, "full", &s).is_err());
     assert!(db.restore(&c).unwrap().is_empty());
 }
+
+#[test]
+fn relative_file_links_use_origin_without_upload_query() {
+    let mut c = target();
+    c.upload_url.push_str("?authCode=placeholder");
+    for body in ["/file/a", r#"[{"src":"/file/a"}]"#, r#"{"src":"/file/a"}"#] {
+        assert_eq!(
+            upload::parse(&c, body).unwrap().url,
+            "https://upload.example.com/file/a"
+        );
+    }
+    assert!(upload::parse(&c, r#"{"success":false,"src":"/file/a"}"#).is_err());
+    assert!(upload::parse(&c, "//other.example/file/a").is_err());
+    c.response = Some("json.src".into());
+    assert_eq!(
+        upload::parse(&c, r#"[{"src":"/file/a"}]"#).unwrap().url,
+        "https://upload.example.com/file/a"
+    );
+}

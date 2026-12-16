@@ -17,6 +17,64 @@ static void selected(NSArray<NSURL *> *urls) {
     }
 }
 
+// Opaque record IDs only. Rust validates the saved origin and supplies image bytes.
+// WebKit may cancel a task at any time. Stop and completion serialize on the main queue.
+@interface RCUImages : NSObject <WKURLSchemeHandler>
+@end
+static NSMutableDictionary<NSNumber *, id<WKURLSchemeTask>> *images;
+static uint64_t nextImage;
+@implementation RCUImages
+- (void)webView:(WKWebView *)view startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    NSURL *url = task.request.URL;
+    NSNumber *ticket = @(++nextImage);
+    @synchronized (images) { images[ticket] = task; }
+    sendMessage(@{@"action":@"image", @"id":url.lastPathComponent ?: @"",
+                  @"ticket":ticket, @"full":@([url.host isEqual:@"full"])});
+}
+- (void)webView:(WKWebView *)view stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+    @synchronized (images) {
+        [images removeObjectsForKeys:[images allKeysForObject:task]];
+    }
+}
+@end
+
+bool rcu_image_pending(uint64_t ticket) {
+    @autoreleasepool {
+        @synchronized (images) { return images[@(ticket)] != nil; }
+    }
+}
+void rcu_image_finish(uint64_t ticket, const void *bytes, size_t length, const char *mime) {
+    @autoreleasepool {
+        NSData *data = length ? [NSData dataWithBytes:bytes length:length] : nil;
+        NSString *type = [NSString stringWithUTF8String:mime];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            id<WKURLSchemeTask> task;
+            @synchronized (images) {
+                task = images[@(ticket)];
+                if (!data) [images removeObjectForKey:@(ticket)];
+            }
+            if (!task) return;
+            if (!data) {
+                [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain
+                    code:NSURLErrorCannotLoadFromNetwork userInfo:nil]];
+                return;
+            }
+            NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc]
+                initWithURL:task.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
+                headerFields:@{@"Content-Type":type, @"Cache-Control":@"no-store",
+                               @"Content-Length":@(data.length).stringValue}];
+            [task didReceiveResponse:response];
+            if (!rcu_image_pending(ticket)) return;
+            [task didReceiveData:data];
+            @synchronized (images) {
+                if (!images[@(ticket)]) return;
+                [images removeObjectForKey:@(ticket)];
+            }
+            [task didFinish];
+        });
+    }
+}
+
 @interface RCUView : WKWebView <WKNavigationDelegate, WKScriptMessageHandler>
 - (void)start;
 - (void)fail;
@@ -39,7 +97,7 @@ static RCUView *desktop;
         ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *body = message.body;
     NSString *action = body[@"action"];
-    if (![action isKindOfClass:NSString.class] || [action isEqual:@"file"] ||
+    if (![action isKindOfClass:NSString.class] || [action isEqual:@"file"] || [action isEqual:@"image"] ||
         [action isEqual:@"credential"] || [action isEqual:@"fallback"]) return;
     if ([action isEqual:@"ready"]) self.loaded = YES;
     sendMessage(body);
@@ -104,6 +162,8 @@ bool rcu_web_install(const char *html, void (*callback)(const char *)) {
     if (!root) return false;
     receive = callback;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    images = [NSMutableDictionary new];
+    [config setURLSchemeHandler:[RCUImages new] forURLScheme:@"rcu-preview"];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     desktop = [[RCUView alloc] initWithFrame:root.contentView.bounds configuration:config];
     desktop.navigationDelegate = desktop;

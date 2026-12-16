@@ -19,7 +19,6 @@ pub struct Snapshot {
     pub height: u32,
     pub revision: Option<u64>,
     pub source: &'static str,
-    pub thumb: Option<Vec<u8>>,
 }
 impl Snapshot {
     pub fn new(data: Vec<u8>, width: u32, height: u32, source: &'static str) -> Self {
@@ -30,7 +29,6 @@ impl Snapshot {
             height,
             revision: None,
             source,
-            thumb: None,
         }
     }
     pub fn automatic(&self) -> bool {
@@ -60,7 +58,7 @@ fn size_ok(c: &Config, n: usize) -> Result<()> {
     );
     Ok(())
 }
-fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
+pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let (w, h) = reader.into_dimensions()?;
     ensure!(u64::from(w) * u64::from(h) <= 40_000_000, "图片像素过多");
@@ -94,7 +92,7 @@ fn prepare(c: &Config, data: Vec<u8>, source: &'static str) -> Result<Snapshot> 
     let fmt = image::guess_format(&data)?;
     let keep_png =
         c.image.format == "png" && fmt == ImageFormat::Png && c.image.preserve_original_png;
-    if keep_png && !(c.history.enabled && c.history.thumbnail_enabled) {
+    if keep_png {
         let (w, h) = dimensions(&data)?;
         check_png(&data)?;
         return Ok(Snapshot::new(data, w, h, source));
@@ -102,17 +100,11 @@ fn prepare(c: &Config, data: Vec<u8>, source: &'static str) -> Result<Snapshot> 
     let img = decode(&data)?;
     let data = if c.image.format == "webp" {
         encode(&img, ImageFormat::WebP)?
-    } else if keep_png {
-        data
     } else {
         encode(&img, ImageFormat::Png)?
     };
     size_ok(c, data.len())?;
-    let mut shot = Snapshot::new(data, img.width(), img.height(), source);
-    if c.history.enabled && c.history.thumbnail_enabled {
-        shot.thumb = Some(encode(&img.thumbnail(144, 96), ImageFormat::Png)?);
-    }
-    Ok(shot)
+    Ok(Snapshot::new(data, img.width(), img.height(), source))
 }
 fn rgba(c: &Config) -> Result<Vec<u8>> {
     let mut cb = arboard::Clipboard::new().context("无法访问剪贴板")?;

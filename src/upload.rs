@@ -25,6 +25,8 @@ pub enum Failure {
     Retry(String, Option<u64>),
     #[error("结果未知，请核对图床后再重试 · {0}")]
     Unknown(String),
+    #[error("HTTP {0} · 链接解析失败，图床可能已保存。请调整解析规则后重新解析")]
+    Unparsed(u16, String),
 }
 fn absolute(s: &str) -> Result<Url> {
     ensure!(
@@ -131,7 +133,12 @@ fn expiry(v: &Value, p: &Option<String>) -> String {
         _ => String::new(),
     }
 }
-fn mapped(v: &Value, m: &Mapping) -> Result<Link> {
+fn resolve_response(c: &Config, s: &str, base: Option<&str>) -> Result<String> {
+    let fallback = s.starts_with("/file/").then_some(c.upload_url.as_str());
+    resolve(s, base.or(fallback))
+}
+
+fn mapped(c: &Config, v: &Value, m: &Mapping) -> Result<Link> {
     if let Some(test) = &m.success {
         if v.pointer(&test.path) != Some(&test.equals) {
             let reason = read_field(v, &m.error_message);
@@ -154,7 +161,7 @@ fn mapped(v: &Value, m: &Mapping) -> Result<Link> {
             _ => bail!("字段 {k} 需要字符串"),
         };
         return Ok(Link {
-            url: resolve(s, m.base_url.as_deref())?,
+            url: resolve_response(c, s, m.base_url.as_deref())?,
             src: read_field(v, &m.src),
             public_url: read_field(v, &m.public_url),
             file_name: read_field(v, &m.file_name),
@@ -165,24 +172,41 @@ fn mapped(v: &Value, m: &Mapping) -> Result<Link> {
 }
 pub fn parse(c: &Config, text: &str) -> Result<Link> {
     let rule = c.response.as_deref().unwrap_or("text").trim();
-    if c.provider == "custom_http"
+    let plain = c.provider == "custom_http"
         && c.response_map.is_none()
-        && (rule == "text" || rule.is_empty())
-    {
+        && (rule == "text" || rule.is_empty());
+    if plain && !text.trim_start().starts_with(['{', '[']) {
         return Ok(Link {
-            url: resolve(text.trim(), None)?,
+            url: resolve_response(c, text.trim(), None)?,
             ..Default::default()
         });
     }
     let j: Value = serde_json::from_str(text).context("无效的 JSON 响应")?;
     let item = if j.is_array() { &j[0] } else { &j };
-    if c.provider == "imgbed" {
+    if c.provider == "imgbed" || c.response_map.is_none() {
+        ensure!(
+            item["success"] != false
+                && item["ok"] != false
+                && (item["error"].is_null() || item["error"] == false),
+            "图床报告上传失败"
+        );
+    }
+    if plain {
+        ensure!(
+            item["src"].as_str().is_some_and(|s| s.starts_with("/file/"))
+                && item["code"].is_null()
+                && item["status"].is_null(),
+            "返回了 JSON，请配置响应路径"
+        );
+    }
+    if c.provider == "imgbed" || plain {
         let mut paths = vec!["/url".to_owned()];
         if c.imgbed.prefer_public_url {
             paths.insert(0, "/publicUrl".into());
         }
         paths.push("/src".into());
         return mapped(
+            c,
             item,
             &Mapping {
                 url_paths: paths,
@@ -195,9 +219,9 @@ pub fn parse(c: &Config, text: &str) -> Result<Link> {
         );
     }
     if let Some(m) = &c.response_map {
-        return mapped(&j, m);
+        return mapped(c, &j, m);
     }
-    let url = resolve(simple(&j, rule)?, None)?;
+    let url = resolve_response(c, simple(&j, rule)?, None)?;
     Ok(Link {
         url,
         src: item["src"].as_str().unwrap_or_default().to_owned(),
@@ -230,7 +254,27 @@ fn endpoint(c: &Config) -> Result<Url> {
     );
     let mut pairs = c.request.query.clone();
     if c.provider == "imgbed" {
-        ensure!(pairs.is_empty(), "imgBed 预设请在地址中填写额外参数");
+        for (key, val) in &pairs {
+            let valid = match key.as_str() {
+                "serverCompress" | "autoRetry" => matches!(val.as_str(), "true" | "false"),
+                "channelName" => !val.trim().is_empty(),
+                "uploadNameType" => matches!(val.as_str(), "default" | "origin" | "index" | "short"),
+                "namingPolicy" => val == "auto",
+                _ => false,
+            };
+            ensure!(valid, "请检查 imgBed 专用参数");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (key, _) in url.query_pairs() {
+            ensure!(seen.insert(key), "上传地址包含重复参数，请先提取参数");
+        }
+        if url.query_pairs().any(|(k, _)| k == "authCode") {
+            ensure!(
+                !(c.credential_ref.is_some() && c.auth.header.eq_ignore_ascii_case("authCode"))
+                    && !c.headers.keys().any(|k| k.eq_ignore_ascii_case("authCode")),
+                "请只在一个位置配置 authCode"
+            );
+        }
         let mut path = c.imgbed.upload_folder.trim_matches('/').to_owned();
         if c.imgbed.auto_date_folder {
             if !path.is_empty() {
@@ -249,10 +293,10 @@ fn endpoint(c: &Config) -> Result<Url> {
         }
     }
     for (key, val) in pairs {
-        ensure!(
-            !url.query_pairs().any(|(k, _)| k == key.as_str()),
-            "查询参数重复"
-        );
+        if let Some((_, old)) = url.query_pairs().find(|(k, _)| k == key.as_str()) {
+            ensure!(c.provider == "imgbed" && old == val, "查询参数冲突，请核对地址与表单");
+            continue;
+        }
         url.query_pairs_mut().append_pair(&key, &val);
     }
     Ok(url)
@@ -446,9 +490,97 @@ pub fn send(
     if bytes.len() as u64 > max {
         return Err(Unknown("响应过大".into()));
     }
-    parse(
-        c,
-        std::str::from_utf8(&bytes).map_err(|_| Unknown("返回内容不是 UTF-8".into()))?,
-    )
-    .map_err(|e| Unknown(e.to_string()))
+    let body = std::str::from_utf8(&bytes).map_err(|_| Unknown("返回内容不是 UTF-8".into()))?;
+    parse(c, body).map_err(|_| match sample(body) {
+        Some(json) => Unparsed(code.as_u16(), json),
+        None => Unknown(format!("HTTP {code}，无法解析链接，请核对响应格式")),
+    })
+}
+
+// Keep only link candidates and status fields in memory. Never retain the raw body.
+fn sample(body: &str) -> Option<String> {
+    fn scrub(v: &mut Value, found: &mut bool) {
+        match v {
+            Value::Object(map) => {
+                map.retain(|key, _| {
+                    let k = key.to_ascii_lowercase();
+                    !["secret", "token", "auth", "password", "cookie", "key", "signature"]
+                        .iter()
+                        .any(|name| k.contains(name))
+                });
+                for item in map.values_mut() {
+                    scrub(item, found);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    scrub(item, found);
+                }
+            }
+            Value::String(s) => {
+                if (safe_link(s) || s.starts_with("/file/")) && !s.contains(['?', '#']) {
+                    *found = true;
+                } else {
+                    *v = serde_json::json!({});
+                }
+            }
+            _ => {}
+        }
+    }
+    if body.len() > 65536 {
+        return None;
+    }
+    let mut value: Value = serde_json::from_str(body).ok()?;
+    let item = if value.is_array() { &value[0] } else { &value };
+    if item["success"] == false
+        || item["ok"] == false
+        || !(item["error"].is_null() || item["error"] == false)
+    {
+        return None;
+    }
+    let mut found = false;
+    scrub(&mut value, &mut found);
+    found.then(|| value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bed_params_are_sent_once() {
+        let mut c = Config {
+            provider: "imgbed".into(),
+            upload_url: "https://example.org/upload?uploadChannel=telegram&uploadFolder=demo".into(),
+            ..Default::default()
+        };
+        c.imgbed.upload_channel = "telegram".into();
+        c.imgbed.upload_folder = "demo".into();
+        c.request.query.insert("serverCompress".into(), "false".into());
+        let url = endpoint(&c).unwrap();
+        assert_eq!(url.query_pairs().count(), 4);
+        assert!(url.as_str().contains("serverCompress=false"));
+        c.imgbed.upload_folder = "other".into();
+        assert!(endpoint(&c).is_err());
+    }
+
+    #[test]
+    fn recover_with_edited_rule_without_resending() {
+        let body = r#"{"data":{"image":"/file/test.png","token":"https://hidden"},"debug":"secret","url":"https://example.org/path?key=value"}"#;
+        let mut c = Config {
+            upload_url: "https://example.org/upload?authCode=dummy".into(),
+            ..Default::default()
+        };
+        assert!(parse(&c, body).is_err());
+        let clean = sample(body).unwrap();
+        for key in ["secret", "hidden", "value"] {
+            assert!(!clean.contains(key));
+        }
+        c.response = Some("json.data.image".into());
+        assert_eq!(
+            parse(&c, &clean).unwrap().url,
+            "https://example.org/file/test.png"
+        );
+        assert!(sample("not json").is_none());
+    }
 }

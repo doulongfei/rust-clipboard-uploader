@@ -9,7 +9,7 @@ const host = (url = cfg.address) => {
   }
 };
 const active = t => ['上传中', '等待上传', '解析响应', '等待重试'].includes(t.state),
-  failed = t => ['失败', '结果未知', '已暂停'].includes(t.state),
+  failed = t => ['失败', '结果未知', '解析失败', '已暂停'].includes(t.state),
   pending = () => tasks.filter(t => active(t) || failed(t)),
   lookupRecord = id => [...items, ...recent, ...tasks].find(t => t.id === id),
   listening = () => state === '监听中';
@@ -42,9 +42,58 @@ const badge = (txt, cl = '', dot = false) => '<span class="chip ' + cl + '">' + 
 const notice = (txt, kind = '') => '<div class="banner ' + kind + '">' +
     icon(kind === 'warn' ? 'warn' : kind === 'ok' ? 'check' : 'info') + '<span>' + txt + '</span></div>';
 
-function thumb(t) {
-  return t.thumb ? '<img draggable="false" class="art" alt="' + esc(t.name) + '" src="data:image/png;base64,' + esc(t.thumb) +
-      '">' : '<span class="placeholder" title="无本地缩略图">' + icon('image') + '</span>';
+// UI supplies opaque IDs only. The native handler enforces the same policy independently.
+function previewable(t) {
+  if (!t.url) return !!t.original;
+  if (!cfg.network) return false;
+  try {
+    const url = new URL(t.url);
+    return url.protocol === 'https:' && url.origin === new URL(cfg.address).origin &&
+      !url.username && !url.password && !url.search && !url.hash &&
+      (cfg.provider !== 'imgBed' || url.pathname.startsWith('/file/'));
+  } catch { return false; }
+}
+
+function thumb(t, full = false) {
+  if (previewable(t)) {
+    const src = 'rcu-preview://' + (full ? 'full/' : 'card/') + encodeURIComponent(t.id) + (t.url ? '?remote' : '?task');
+    return '<img draggable="false" alt="' + esc(t.name) + '" class="art" data-preview="' + esc(t.id) +
+      '" ' + (full ? 'data-act="zoom"' : 'loading="lazy"') + ' src="' + src + '">';
+  }
+  return fallback(t, full);
+}
+
+function fallback(t, full) {
+  if (t?.thumb && !full) return '<img class="art" alt="旧版缩略图" src="data:image/png;base64,' + esc(t.thumb) + '">';
+  const info = !t?.url ? '任务原图已释放' : !cfg.network ? '已关闭网络预览' :
+    !previewable(t) ? '此链接不支持自动预览，请在浏览器打开' : '图片暂不可用，请检查网络或链接';
+  return '<span class="placeholder" title="' + info + '">' + icon('image') + (full ? info : '') + '</span>';
+}
+
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (img.dataset?.preview && img.isConnected) {
+    img.outerHTML = fallback(lookupRecord(img.dataset.preview), !!img.closest('.largepic'));
+  }
+}, true);
+
+// Retain visible elements across queue updates without building an image cache.
+function renderPage(root, html) {
+  const existing = new Map();
+  for (const img of document.querySelectorAll('#content img[data-preview]')) {
+    if (root.contains(img)) existing.set(img.src, img);
+  }
+  if (!existing.size) {
+    root.innerHTML = html;
+    return;
+  }
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  for (const img of template.content.querySelectorAll('img[data-preview]')) {
+    const current = existing.get(img.src);
+    if (current) img.replaceWith(current);
+  }
+  root.replaceChildren(template.content);
 }
 
 function toast(txt) {
@@ -101,7 +150,7 @@ function hero() {
 }
 
 function tile(t) {
-  const artwork = t.thumb ? thumb(t) :
+  const artwork = previewable(t) || t.thumb ? thumb(t) :
     '<span class="file-cover">'+icon('image')+'<span class="cut">'+esc(host(t.url))+'</span><small>'+esc(t.res)+'</small></span>';
   return '<article class="tile">' + button(artwork, 'view:' + t.id, '', 'picture', 'aria-label="预览 ' + esc(t.name) + '"') +
       ib('more', 'fileMenu:' + t.id, '更多操作', 'above') + '<div class="below"><div class="grow"><div class="name" title="' + esc(t.name) +
@@ -114,15 +163,16 @@ const noRows = (title, sub, act = '', sm = false) => '<div class="empty ' + (sm 
 function taskRow(t) {
   let running = active(t),
     done = t.state === '已完成',
+    unparsed = t.state === '解析失败',
     unk = t.state === '结果未知',
     wait = t.state === '已暂停',
     end = t.state === '已过期';
   let detail = running ? '<div class="spread prog"><span>' + esc(t.state) + '</span>' + (t.until ? '<span data-until="' + t.until +
       '"></span>' : '') +
-      '</div><div class="progress"><i class="working"></i></div>' : badge(t.state, done ? 'good' : unk || wait ? 'warn' : end ? '' : 'err', true) +
-      (t.reason ? '<span title="' + esc(t.reason) + '" class="reason cut" style="display:block">' + esc(t.reason) + '</span>' : '');
+      '</div><div class="progress"><i class="working"></i></div>' : badge(t.state, done ? 'good' : unk || wait || unparsed ? 'warn' : end ? '' : 'err', true) +
+      (t.reason ? '<span title="' + esc(t.reason) + '" class="reason" style="display:block">' + esc(t.reason) + '</span>' : '');
   let actions = done ? ib('copy', 'copy:' +
-      t.id, '复制链接', 'copy i16') : running ? '' : end ? '' : button(unk ? '核对' : wait ? '继续' : '重试', (unk ? 'confirmRetry:' : 'retry:') +
+      t.id, '复制链接', 'copy i16') : running || end ? '' : unparsed ? button('重新解析', 'reparse:' + t.id, '', 'btn sm') : button(unk ? '核对' : wait ? '继续' : '重试', (unk ? 'confirmRetry:' : 'retry:') +
       t.id, unk ? '' : wait ? 'play' : 'retry', 'btn sm');
   return '<div class="item"><button class="thumb" data-act="view:' + t.id + '">' + thumb(t) +
       '</button><div class="grow"><div class="name">' + esc(t.name) + '</div><div class="small cut">' + esc(t.label) +
@@ -161,8 +211,8 @@ function historyResults() {
         ib('copy', 'copy:' + t.id, '复制链接') + ib('more', 'fileMenu:' + t.id, '更多操作') + '</div></div>').join('') +
         '</div>', '', arr.length);
   }).join('') : noRows(query ? '未找到匹配的图片' : '还没有上传历史', query ? '换一个文件名、日期或链接试试。' : '上传后的图片将按日期排列。', button(query ? '清空搜索' : '选择图片', query ? 'resetSearch' : 'choose', query ? 'cross' : 'plus'));
-  if (items.length && !cfg.thumb && layout==='grid') {
-    html += notice('若要预览后续图片，请到“通用设置”开启保存缩略图。已有记录不会从图床重新下载。');
+  if (items.length && !cfg.network && layout==='grid') {
+    html += notice('网络预览已关闭。可在「通用设置」开启，图片不会写入本地历史库。');
   }
   return html + '<div class="pager">' + button('上一页', 'previous', '', 'btn sm', page ? '' : 'disabled') + '<span class="small">第 ' +
       (page + 1) + ' 页</span>' + button('下一页', 'next', '', 'btn sm', items.length >= cfg.pageSize ? '' : 'disabled') + '</div>';
@@ -182,7 +232,7 @@ function draw(keep = false) {
   closePop();
   theme();
   nav();
-  $('#content').innerHTML = [home, queue, historyPage, providers, automation, general][pageId]();
+  renderPage($('#content'), [home, queue, historyPage, providers, automation, general][pageId]());
   footer();
   updateWait();
   sc.scrollTop = y;
@@ -406,7 +456,7 @@ function receivePacket(p) {
       page = p.page;
       query = p.query;
       items = p.history.map(asItem);
-      if (pageId === 2 && $('#results')) $('#results').innerHTML = historyResults();
+      if (pageId === 2 && $('#results')) renderPage($('#results'), historyResults());
     }
     if (pageId === 0) redraw = true;
   }
@@ -446,7 +496,11 @@ function receivePacket(p) {
   if (p.smoke) smokeTest();
   if (checkingParser && (p.parsed || p.parseError || p.error)) {
     checkingParser=false;
-    send('smoke',{ok:p.parsed==='https://img.example.com/file/alpine.png', detail:'Offline response round trip'});
+    const probe = new Image();
+    probe.onload = () => send('smoke', {ok:p.parsed==='https://img.example.com/file/alpine.png' &&
+      probe.naturalWidth === 12 && probe.naturalHeight === 8, detail:'Parser and native preview'});
+    probe.onerror = () => send('smoke', {ok:false, detail:'Native image scheme'});
+    probe.src = 'rcu-preview://full/fixture';
   }
 }
 window.receive = receivePacket;
@@ -465,7 +519,7 @@ function preview(t) {
   const id = t.id;
   const details = [['来源', t.source], ['尺寸', t.res], t.size ? ['大小', t.size] : ['日期', t.day], ['时间', t.time]].map(([k, v]) => '<div><div class="tiny">' +
       k + '</div><b>' + esc(v || '—') + '</b></div>').join('');
-  const image = t.thumb ? thumb(t) : '<div class="placeholder">' + icon('image') + '没有本地缩略图</div>';
+  const image = thumb(t, true);
   let output = '';
   if (t.url) output = seg(options.format, options.format.indexOf(copymode), 'format:' + id) +
       '<div class="url"><input readonly class="input" id="formatted" value="' + esc(fmt(t.url, copymode)) + '">' +
@@ -473,8 +527,10 @@ function preview(t) {
       (t.reason || '上传完成后即可复制链接。')), failed(t) ? 'warn' : '');
   modal(t.name, '<div class="largepic">' + image + '</div><div class="details">' + details + '</div>' +
       output, (!t.state ? button('从历史移除', 'delete:' + id, 'trash', 'btn red sm') + '<span class="spacer"></span>' : '') +
+      (previewable(t) ? button('原始尺寸', 'zoom', '', 'btn sm', 'id="zoomMode"') : '') +
       (t.url ? button('在浏览器打开', 'open:' + id, 'link', 'btn') : '') +
       button('完成', 'close', '', 'btn'), true);
+  $('#dialog').classList.add('viewer');
 }
 
 function handle(act, el) {
@@ -543,6 +599,14 @@ function handle(act, el) {
     case 'folder':
       send(action);
       break;
+    case 'zoom': {
+      const image = $('.largepic img');
+      if (image?.naturalWidth) {
+        const zoomed = image.parentElement.classList.toggle('zoomed');
+        $('#zoomMode').textContent = zoomed ? '适应窗口' : '原始尺寸';
+      }
+      break;
+    }
     case 'view':
       copymode = cfg.format;
       preview(t);
@@ -609,6 +673,9 @@ function handle(act, el) {
     case 'confirmRetry':
       if (t) confirmBox('确认重新发送？', esc(t.name) + ' 可能已被图床接收。请先核对，避免重复上传。', '确认重新发送', 'retry:' + id);
       break;
+    case 'reparse':
+      send('reparse', {id});
+      break;
     case 'retry':
       closeModal();
       filter = '全部';
@@ -635,7 +702,11 @@ function handle(act, el) {
       layout = +id ? 'list' : 'grid';
       draw(true);
       break;
+    case 'extractBed':
+      extractBed();
+      break;
     case 'provider':
+      if (draft.provider !== id && baseConfig.history.network_preview == null) draft.network = id === 'imgBed';
       draft.provider = id;
       authOpen = false;
       changed();
@@ -654,6 +725,11 @@ function handle(act, el) {
       break;
     case 'set':
       draft[id] = options[id][j];
+      if (id === 'authType') {
+        if (draft.authType === 'authCode') Object.assign(draft, {header:'authCode', prefix:''});
+        if (draft.authType === 'Bearer') Object.assign(draft, {header:'Authorization', prefix:'Bearer '});
+        authOpen = draft.authType === '自定义';
+      }
       changed();
       draw(true);
       break;
@@ -796,7 +872,11 @@ $('#scroll').addEventListener('scroll', () => {
   passive: true
 });
 $('#dialog').addEventListener('close', () => {
-  if (!$('#dialog').open && $('#dialog').contains($('#toast'))) document.body.append($('#toast'));
+  const dialog = $('#dialog');
+  if (!dialog.open) {
+    if (dialog.contains($('#toast'))) document.body.append($('#toast'));
+    dialog.innerHTML = '';
+  }
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {

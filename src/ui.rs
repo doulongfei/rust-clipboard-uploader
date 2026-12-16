@@ -471,6 +471,9 @@ impl App {
                         ));
                         ui.ctx().request_repaint_after(Duration::from_secs(1));
                     }
+                    if row.status == Status::Unparsed && ui.button("重新解析").clicked() {
+                        self.service.send(Command::Reparse(row.id.clone()));
+                    }
                     if row.status.retry()
                         && ui
                             .button(if row.status == Status::Unknown {
@@ -832,7 +835,7 @@ impl App {
                 );
                 ui.add(egui::Slider::new(&mut c.upload.concurrency, 1..=4).text("上传并发"));
                 ui.checkbox(&mut c.history.enabled, "保存本地历史");
-                ui.checkbox(&mut c.history.thumbnail_enabled, "保存本地缩略图");
+                ui.label("预览不写入本地历史库");
                 pick(
                     ui,
                     "缓存",

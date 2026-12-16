@@ -11,10 +11,10 @@ use std::{
 
 pub type Pairs = BTreeMap<String, String>;
 macro_rules! options {
- ($name:ident { $($key:ident: $ty:ty = $default:expr,)* }) => {
+ ($name:ident { $($(#[$attr:meta])* $key:ident: $ty:ty = $default:expr,)* }) => {
  #[derive(Serialize,Deserialize,Clone,PartialEq)]
  #[serde(default,deny_unknown_fields)]
- pub struct $name { $(pub $key: $ty,)* }
+ pub struct $name { $( $(#[$attr])* pub $key: $ty,)* }
  impl Default for $name {fn default()->Self{Self{$($key:$default,)*}}}
  }
 }
@@ -68,6 +68,8 @@ options!(History {
     enabled: bool = true,
     page_size: usize = 50,
     thumbnail_enabled: bool = false,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_preview: Option<bool> = None,
     retention_days: u32 = 0,
 });
 options!(Logging {

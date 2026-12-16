@@ -144,7 +144,7 @@ impl Store {
                     s.height,
                     s.hash,
                     ms,
-                    s.thumb,
+                    rusqlite::types::Null,
                     serde_json::to_string(l)?
                 ],
             )?;

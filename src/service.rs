@@ -26,6 +26,7 @@ pub enum Command {
     Read(Option<PathBuf>),
     Test,
     Retry(String),
+    Reparse(String),
     Remove(String),
     Clear,
     List(u64, usize, usize, String),
@@ -40,6 +41,7 @@ pub enum Status {
     Waiting(Instant),
     Failed,
     Unknown,
+    Unparsed,
     Frozen,
     Success,
     Expired,
@@ -52,6 +54,7 @@ impl Status {
             Self::Processing => "解析响应",
             Self::Waiting(_) => "等待重试",
             Self::Failed => "失败",
+            Self::Unparsed => "解析失败",
             Self::Unknown => "结果未知",
             Self::Frozen => "已暂停",
             Self::Success => "已完成",
@@ -74,7 +77,7 @@ impl Status {
 #[derive(Clone)]
 pub struct Row {
     #[cfg(target_os = "macos")]
-    pub thumb: Option<Arc<[u8]>>,
+    pub original: std::sync::Weak<Snapshot>,
     pub id: String,
     pub status: Status,
     pub label: String,
@@ -90,8 +93,10 @@ pub enum Event {
 }
 struct Job {
     row: Row,
-    shot: Option<Snapshot>,
+    shot: Option<Arc<Snapshot>>,
     target: String,
+    endpoint: blake3::Hash,
+    sample: Option<String>,
     auto: bool,
     disk: bool,
     attempt: usize,
@@ -101,6 +106,7 @@ struct Job {
 }
 impl Job {
     fn new(id: String, s: Snapshot, c: &Config, epoch: u64) -> Self {
+        let s = Arc::new(s);
         let label = format!(
             "{}   {}  ·  {} × {}  ·  {} KB",
             chrono::Local::now().format("%T"),
@@ -112,7 +118,7 @@ impl Job {
         Self {
             row: Row {
                 #[cfg(target_os = "macos")]
-                thumb: s.thumb.as_deref().map(Arc::from),
+                original: Arc::downgrade(&s),
                 id,
                 status: Status::Queued,
                 label,
@@ -120,6 +126,8 @@ impl Job {
                 url: String::new(),
             },
             target: c.target(),
+            endpoint: blake3::hash(c.upload_url.as_bytes()),
+            sample: None,
             auto: s.automatic(),
             disk: c.cache.mode == "disk",
             shot: Some(s),
@@ -221,6 +229,7 @@ fn expire(j: &mut Job, t: Instant, db: Option<&Store>) -> bool {
         return false;
     }
     j.shot = None;
+    j.sample = None;
     j.expiry = None;
     j.row.status = Status::Expired;
     j.row.message = "原图已清理，无法重试".into();
@@ -289,7 +298,6 @@ impl Recent {
         self.0.push_back((
             Snapshot {
                 data: Arc::from([]),
-                thumb: None,
                 hash: s.hash.clone(),
                 width: s.width,
                 height: s.height,
@@ -558,6 +566,57 @@ fn run(
                     recent.0.clear();
                     dirty = true;
                 }
+                Ok(Command::Reparse(id)) => {
+                    let Some(j) = jobs
+                        .iter_mut()
+                        .find(|j| j.row.id == id && j.row.status == Status::Unparsed)
+                    else {
+                        continue;
+                    };
+                    dirty = true;
+                    if expire(j, Instant::now(), db.as_ref()) {
+                        continue;
+                    }
+                    if !valid || j.endpoint != blake3::hash(c.upload_url.as_bytes()) {
+                        tell(Event::Notice("请先恢复原上传地址并保存解析规则".into()));
+                        continue;
+                    }
+                    let (Some(sample), Some(shot)) = (&j.sample, &j.shot) else {
+                        continue;
+                    };
+                    match upload::parse(&c, sample) {
+                        Ok(link) => {
+                            let saved = db.as_mut().is_some_and(|d| {
+                                d.finish(
+                                    &id,
+                                    shot,
+                                    &link,
+                                    j.started.elapsed().as_millis() as i64,
+                                    c.history.enabled,
+                                )
+                                .is_ok()
+                            });
+                            if !saved {
+                                if let Some(d) = &db {
+                                    let _ = d.forget(&id);
+                                }
+                            }
+                            j.row.status = Status::Success;
+                            j.row.url = link.url;
+                            j.row.message = if !saved && c.history.enabled {
+                                "解析成功 · 历史未保存".into()
+                            } else {
+                                "解析成功 · 未重复上传".into()
+                            };
+                            j.shot = None;
+                            j.expiry = None;
+                            j.sample = None;
+                            tell(Event::Refresh);
+                        }
+                        Err(e) => j.row.message = format!("未重新上传 · {e}"),
+                    }
+                    tell(Event::Notice(j.row.message.clone()));
+                }
                 Ok(Command::Retry(id)) => {
                     if let Some(j) = jobs
                         .iter_mut()
@@ -736,12 +795,15 @@ fn run(
                                 }
                             }
                         }
-                        j.row.status = if matches!(e, Failure::Unknown(_)) {
-                            Status::Unknown
-                        } else {
-                            Status::Failed
+                        j.row.status = match e {
+                            Failure::Unknown(_) => Status::Unknown,
+                            Failure::Unparsed(_, sample) => {
+                                j.sample = Some(sample);
+                                Status::Unparsed
+                            }
+                            _ => Status::Failed,
                         };
-                        let state = if j.row.status == Status::Unknown {
+                        let state = if matches!(j.row.status, Status::Unknown | Status::Unparsed) {
                             "sending"
                         } else {
                             "failed"

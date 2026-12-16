@@ -440,3 +440,14 @@ button:disabled {cursor:default}
 .tile:nth-child(3n+3) .file-cover .ic{color:var(--good)}
 .modalbody p,.pref .small,.details b{overflow-wrap:anywhere}
 .pref .ctrl .input{min-width:0}
+
+/* Full images stay separate from the constrained card rendition. */
+.picture .art{object-fit:contain}
+.item .detail .reason{white-space:normal;overflow-wrap:anywhere;line-height:1.45}
+dialog.viewer{width:min(1040px,calc(100vw - 40px))}
+.viewer .largepic{display:block;height:clamp(160px,calc(100vh - 330px),68vh);max-height:none}
+.viewer .largepic .art{max-height:none;object-fit:contain;cursor:zoom-in}
+.viewer .largepic.zoomed{overflow:auto}
+.viewer .largepic.zoomed .art{width:auto;height:auto;max-width:none;cursor:zoom-out;margin:auto}
+.viewer .largepic .placeholder{height:100%;font-size:13px}
+.pref select.input{appearance:auto;color:var(--ink);padding-right:8px}

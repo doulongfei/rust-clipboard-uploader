@@ -1,4 +1,5 @@
 //! Main-thread adapter. AppKit callbacks enqueue commands, never borrow App reentrantly.
+mod preview;
 use super::*;
 use crate::macos;
 use anyhow::{bail, Context};
@@ -43,6 +44,7 @@ extern "C" fn receive(text: *const c_char) {
 
 #[derive(Default)]
 pub(super) struct Desktop {
+    images: preview::Pool,
     pub installed: bool,
     pub rows: bool,
     pub history: bool,
@@ -96,7 +98,7 @@ fn task(row: &Row) -> Value {
     };
     json!({
         "id":row.id, "state":row.status.label(), "label": row.label, "wait":wait,
-        "reason":row.message, "url":row.url, "thumb":thumbnail(row.thumb.as_deref())
+        "reason":row.message, "url":row.url, "original":row.original.strong_count()>0
     })
 }
 fn text<'a>(msg: &'a Value, field: &str) -> Result<&'a str> {
@@ -160,6 +162,7 @@ impl App {
         let action = text(msg, "action")?;
         let id = msg["id"].as_str().unwrap_or_default();
         match action {
+            "image" => self.request_image(msg, id),
             "ready" => {
                 self.secret.clear();
                 self.web.online = true;
@@ -226,6 +229,7 @@ impl App {
                 self.service.send(Command::Pause(duration));
             }
             "resume" => self.service.send(Command::Resume),
+            "reparse" => self.service.send(Command::Reparse(id.into())),
             "retry" => self.service.send(Command::Retry(id.into())),
             "remove" => self.service.send(Command::Remove(id.into())),
             "clear" => self.service.send(Command::Clear),
@@ -248,6 +252,16 @@ impl App {
                 let url = reqwest::Url::parse(target).context("请先设置上传地址")?;
                 let host = CString::new(url.host_str().context("请先设置上传地址")?)?;
                 unsafe { rcu_web_token(host.as_ptr()) };
+            }
+            "importKey" => {
+                let address = text(msg, "address")?.trim();
+                ensure!(
+                    upload::safe_link(address) && address.starts_with("https://"),
+                    "导入凭证需要 HTTPS"
+                );
+                self.web.token_target = address.to_owned();
+                self.secret = text(msg, "value")?.into();
+                publish(json!({"credential":true}));
             }
             "credential" => {
                 self.secret = text(msg, "value")?.into();
